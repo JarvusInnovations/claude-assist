@@ -2147,7 +2147,12 @@ A reconcile is an **observation, not an event**. Its rules:
 - **It can resurrect a mis-closed item**: an explicit `state:
   'stocked'|'open'` on a terminal item reopens it and clears `closed_at`. A
   terminal item with no explicit state is rejected (the caller must own the
-  resurrection).
+  resurrection) — **except a notes-only reconcile**, which carries no quantity,
+  state, clock, or identity claim and so cannot contradict the terminal state.
+  It appends its audit line and moves nothing else (`closed_at` stays,
+  `eat_by` is not re-derived). Closeout is often exactly when the useful fact
+  is learned ("the tub was empty at the last pour"), and resurrecting to record
+  it would fabricate an open/finish cycle that never happened.
 - **It reaches every field a correction actually needs** — quantities and state
   are not the only things that come out wrong. `shelf_life_class`, `needs_info`,
   and `product_ulid` are all reconcilable, because each is a fact about the
@@ -2320,7 +2325,8 @@ Item mutation:
   § Reconcile rules: clocks never inferred, `eat_by` re-derived from
   corrected truth with product overrides, `units_total` reclassifies the
   unit model (null reverts to fraction), explicit `state` may resurrect a
-  terminal item (`closed_at` clears), a `shelf_life_class` correction re-derives
+  terminal item (`closed_at` clears) while a notes-only patch annotates one in
+  place, a `shelf_life_class` correction re-derives
   against the item's **existing** anchor rather than re-anchoring (re-anchoring is
   `moved`'s job — § Storage moves), a `product_ulid` clears `needs_info` unless
   `needs_info` is itself supplied, and an audit line is appended to
