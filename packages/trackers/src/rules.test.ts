@@ -1,0 +1,313 @@
+import { afterAll, describe, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyBaseLogger } from 'fastify';
+import type { NotifyInput } from '@jarvus/claude-assist-core';
+import { ConditionEngine, message, type AlertSink } from './conditions.js';
+import { MemoryTrackerStore } from './memory-store.js';
+import { formatAge, haversineMeters, isStale, matchRule, zoneVerdict } from './rules.js';
+import { RulesFile, RulesFileError, parseRules } from './rules-file.js';
+import type { Rules } from './types.js';
+
+const log = {
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+  debug: () => {},
+  trace: () => {},
+  fatal: () => {},
+  child: () => log,
+  level: 'silent',
+} as unknown as FastifyBaseLogger;
+
+const HOUR = 60 * 60 * 1000;
+const T0 = new Date('2026-01-01T00:00:00Z');
+const at = (hours: number) => new Date(T0.getTime() + hours * HOUR);
+
+/** ~111 m per 0.001 degree of latitude. */
+const HOME = { latitude: 0, longitude: 0, radiusMeters: 150 };
+
+function rules(over: Partial<Rules> = {}): Rules {
+  return parseRules({
+    zones: { home: HOME },
+    trackers: [
+      { match: { name: 'EXAMPLE bike' }, staleHours: 24, zone: 'home' },
+      { match: { name: 'EXAMPLE keys' }, staleHours: 72 },
+    ],
+    defaults: { remindHours: 24, defaultAccuracyMeters: 150 },
+    ...over,
+  });
+}
+
+class RecordingSink implements AlertSink {
+  sent: NotifyInput[] = [];
+  failNext = false;
+  async send(input: NotifyInput): Promise<void> {
+    if (this.failNext) {
+      this.failNext = false;
+      throw new Error('delivery failed');
+    }
+    this.sent.push(input);
+  }
+}
+
+async function setup(name = 'EXAMPLE bike') {
+  const store = new MemoryTrackerStore();
+  const sink = new RecordingSink();
+  const engine = new ConditionEngine(store, sink, log);
+  const tracker = await store.upsertTracker(
+    { provider: 'tile', providerTrackerId: 'fake-1', name, kind: null },
+    T0
+  );
+  const fix = async (hours: number, latitude = 0, accuracyMeters: number | null = 20) =>
+    store.insertFix(tracker.id, { at: at(hours), latitude, longitude: 0, accuracyMeters }, {}, at(hours));
+  const run = async (hours: number, r = rules()) => engine.evaluate(await store.listTrackers(), r, at(hours));
+  return { store, sink, tracker, fix, run };
+}
+
+describe('rule arithmetic', () => {
+  it('haversine: 0.001° of latitude is about 111 m', () => {
+    expect(haversineMeters({ latitude: 0, longitude: 0 }, { latitude: 0.001, longitude: 0 })).toBeCloseTo(111.2, 0);
+  });
+
+  it('left-zone: does not open inside radius + accuracy', () => {
+    // 0.0025° ≈ 278 m from center: outside the 150 m radius, but inside 150 + 150.
+    expect(zoneVerdict({ latitude: 0.0025, longitude: 0, accuracyMeters: 150 }, HOME, 150)).toBe('uncertain');
+    // Same distance, a precise fix: clearly outside.
+    expect(zoneVerdict({ latitude: 0.0025, longitude: 0, accuracyMeters: 20 }, HOME, 150)).toBe('outside');
+    // No accuracy → the default (150) applies.
+    expect(zoneVerdict({ latitude: 0.0025, longitude: 0, accuracyMeters: null }, HOME, 150)).toBe('uncertain');
+    expect(zoneVerdict({ latitude: 0.001, longitude: 0, accuracyMeters: 500 }, HOME, 150)).toBe('inside');
+  });
+
+  it('stale: opens exactly at the threshold, measured from first sight when there is no fix', () => {
+    const neverFixed = { last_fix_at: null, first_seen_at: T0 };
+    expect(isStale(neverFixed, 24, at(23.99))).toBe(false);
+    expect(isStale(neverFixed, 24, at(24))).toBe(true);
+    expect(isStale({ last_fix_at: at(10), first_seen_at: T0 }, 24, at(33))).toBe(false);
+    expect(isStale({ last_fix_at: at(10), first_seen_at: T0 }, 24, at(34))).toBe(true);
+  });
+
+  it('matches by id exactly or by name case-insensitively; unlisted is null', () => {
+    const r = parseRules({ trackers: [{ match: { id: 'fake-9' } }, { match: { name: 'example KEYS' } }] });
+    expect(matchRule({ name: 'x', provider_tracker_id: 'fake-9' }, r)).not.toBeNull();
+    expect(matchRule({ name: 'EXAMPLE keys', provider_tracker_id: 'other' }, r)).not.toBeNull();
+    expect(matchRule({ name: 'EXAMPLE bike', provider_tracker_id: 'other' }, r)).toBeNull();
+  });
+
+  it('formats ages', () => {
+    expect(formatAge(45 * 60_000)).toBe('45m');
+    expect(formatAge(26 * HOUR)).toBe('26h');
+    expect(formatAge(74 * HOUR)).toBe('3d 2h');
+  });
+});
+
+describe('stale', () => {
+  it('opens at the threshold, notifies once at notice, and closes on a new fix', async () => {
+    const { sink, store, fix, run } = await setup();
+    await fix(0);
+
+    await run(23);
+    expect(store.conditions).toHaveLength(0);
+
+    await run(24);
+    expect(store.conditions).toHaveLength(1);
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]!.priority).toBe('notice');
+    expect(sink.sent[0]!.title).toBe('EXAMPLE bike: no new fix in 24h');
+
+    // Polls while it stays open send nothing more (before the reminder is due).
+    await run(25);
+    await run(30);
+    expect(sink.sent).toHaveLength(1);
+
+    await fix(31);
+    await run(31);
+    expect(store.conditions[0]!.closed_at).toEqual(at(31));
+    expect(sink.sent).toHaveLength(2);
+    expect(sink.sent[1]).toMatchObject({ priority: 'notice', title: 'EXAMPLE bike: new fix' });
+  });
+
+  it('opens for a tracker that has never had a fix, from first sight', async () => {
+    const { sink, run } = await setup();
+    await run(24);
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]!.body).toContain('No fix since first seen 2026-01-01 00:00 UTC');
+    expect(sink.sent[0]!.url).toBeUndefined();
+  });
+
+  it('a reminder fires after remindHours at notice, then not again until the next interval', async () => {
+    const { sink, run, fix } = await setup();
+    await fix(0);
+    await run(24); // open
+    await run(47.9);
+    expect(sink.sent).toHaveLength(1);
+    await run(48);
+    expect(sink.sent).toHaveLength(2);
+    expect(sink.sent[1]).toMatchObject({ priority: 'notice', title: 'EXAMPLE bike: still no new fix (2d)' });
+    await run(71);
+    expect(sink.sent).toHaveLength(2);
+    await run(72);
+    expect(sink.sent).toHaveLength(3);
+  });
+
+  it('remindHours 0 disables reminders', async () => {
+    const { sink, run, fix } = await setup();
+    await fix(0);
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24 } });
+    await run(24, noRemind);
+    await run(200, noRemind);
+    expect(sink.sent).toHaveLength(1);
+  });
+
+  it('an unlisted tracker raises nothing', async () => {
+    const { sink, store, run } = await setup('EXAMPLE unlisted');
+    await run(500);
+    expect(store.conditions).toHaveLength(0);
+    expect(sink.sent).toHaveLength(0);
+  });
+});
+
+describe('left-zone', () => {
+  it('opens at interrupt once, reminds at notice, closes with one notice when a fix lands inside', async () => {
+    const { sink, store, fix, run } = await setup();
+    await fix(0, 0.01); // ~1.1 km out, accuracy 20 m
+    await run(0);
+    const left = store.conditions.filter((c) => c.rule === 'left-zone');
+    expect(left).toHaveLength(1);
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]).toMatchObject({
+      priority: 'interrupt',
+      title: 'EXAMPLE bike: last fix outside home',
+      url: 'https://www.openstreetmap.org/?mlat=0.010000&mlon=0.000000#map=17/0.010000/0.000000',
+    });
+    expect(sink.sent[0]!.body).toBe('Rule: left-zone (home). Last fix 2026-01-01 00:00 UTC, 0m ago, accuracy ±20 m.');
+
+    // Another fix still outside: no second interrupt.
+    await fix(1, 0.02);
+    await run(1);
+    expect(sink.sent).toHaveLength(1);
+
+    // The reminder is a notice, never a second interrupt.
+    await fix(23, 0.02);
+    await run(24);
+    expect(sink.sent.filter((s) => s.priority === 'interrupt')).toHaveLength(1);
+    expect(sink.sent.at(-1)).toMatchObject({ priority: 'notice', title: 'EXAMPLE bike: last fix still outside home' });
+
+    await fix(25, 0.0005);
+    await run(25);
+    expect(sink.sent.at(-1)).toMatchObject({ priority: 'notice', title: 'EXAMPLE bike: fix back inside home' });
+    expect(store.conditions.find((c) => c.rule === 'left-zone')!.closed_at).toEqual(at(25));
+  });
+
+  it('does not open for an imprecise fix within radius + accuracy', async () => {
+    const { sink, store, fix, run } = await setup();
+    await fix(0, 0.0025, 150);
+    await run(0);
+    expect(store.conditions).toHaveLength(0);
+    expect(sink.sent).toHaveLength(0);
+  });
+
+  it('an uncertain fix neither opens nor closes', async () => {
+    const { store, fix, run } = await setup();
+    await fix(0, 0.01);
+    await run(0);
+    await fix(1, 0.0025, 150);
+    await run(1);
+    expect(store.conditions.find((c) => c.rule === 'left-zone')!.closed_at).toBeNull();
+  });
+});
+
+describe('delivery', () => {
+  it('a failed delivery leaves the condition unannounced and retries next poll, once', async () => {
+    const { sink, store, fix, run } = await setup();
+    await fix(0, 0.01);
+    sink.failNext = true;
+    await run(0);
+    expect(store.conditions[0]!.announced_at).toBeNull();
+    await run(1);
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]!.priority).toBe('interrupt');
+    await run(2);
+    expect(sink.sent).toHaveLength(1);
+  });
+
+  it('without a notifier, conditions are still recorded and a close sends nothing', async () => {
+    const store = new MemoryTrackerStore();
+    const engine = new ConditionEngine(store, null, log);
+    const t = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: null }, T0);
+    await engine.evaluate(await store.listTrackers(), rules(), at(24));
+    expect(store.conditions).toHaveLength(1);
+    await store.insertFix(t.id, { at: at(25), latitude: 0, longitude: 0, accuracyMeters: 10 }, {}, at(25));
+    await engine.evaluate(await store.listTrackers(), rules(), at(25));
+    expect(store.conditions[0]!.closed_at).toEqual(at(25));
+  });
+
+  it('a tracker dropped from the rules file has its open conditions closed silently', async () => {
+    const { sink, store, run } = await setup();
+    await run(24);
+    expect(sink.sent).toHaveLength(1);
+    await run(25, rules({ trackers: [] }));
+    expect(store.conditions[0]!.closed_at).toEqual(at(25));
+    expect(sink.sent).toHaveLength(1);
+  });
+
+  it('never says stolen or safe', () => {
+    const tracker = {
+      id: 'x', provider: 'tile', provider_tracker_id: 'fake', name: 'EXAMPLE bike', kind: null,
+      first_seen_at: T0, last_polled_at: T0, missing_since: null, last_fix_id: 'f',
+      last_fix_at: T0, last_latitude: 0, last_longitude: 0, last_accuracy_meters: null,
+    };
+    for (const transition of ['open', 'remind', 'close'] as const) {
+      for (const rule of ['stale', 'left-zone'] as const) {
+        const m = message(transition, rule, tracker, { opened_fix_id: 'f', priority: 'notice' }, { now: at(30), zoneName: 'home' });
+        expect(`${m.title} ${m.body}`).not.toMatch(/stolen|safe|theft/i);
+      }
+    }
+  });
+});
+
+describe('rules file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trackers-rules-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('rejects a tracker entry naming an unknown zone', () => {
+    expect(() => parseRules({ trackers: [{ match: { name: 'x' }, zone: 'nowhere' }] })).toThrow(RulesFileError);
+    expect(() => parseRules({ trackers: [{ match: {} }] })).toThrow(RulesFileError);
+  });
+
+  it('parses the shipped example', async () => {
+    const example = await Bun.file(join(import.meta.dir, '..', 'EXAMPLE_rules.json')).json();
+    const r = parseRules(example);
+    expect(r.trackers).toHaveLength(2);
+    expect(r.defaults).toEqual({ remindHours: 24, defaultAccuracyMeters: 150, staleHours: 24 });
+  });
+
+  it('reloads on mtime change, keeps the last good rules on a bad file, and reports once', async () => {
+    const path = join(dir, 'rules.json');
+    const invalid: string[] = [];
+    const file = new RulesFile(path, log, (m) => {
+      invalid.push(m);
+    });
+
+    writeFileSync(path, JSON.stringify({ trackers: [{ match: { name: 'a' }, staleHours: 24 }] }));
+    utimesSync(path, 1000, 1000);
+    expect((await file.current())!.trackers[0]!.staleHours).toBe(24);
+
+    writeFileSync(path, JSON.stringify({ trackers: [{ match: { name: 'a' }, staleHours: 6 }] }));
+    utimesSync(path, 2000, 2000);
+    expect((await file.current())!.trackers[0]!.staleHours).toBe(6);
+
+    writeFileSync(path, '{ not json');
+    utimesSync(path, 3000, 3000);
+    expect((await file.current())!.trackers[0]!.staleHours).toBe(6);
+    expect((await file.current())!.trackers[0]!.staleHours).toBe(6);
+    expect(invalid).toHaveLength(1);
+  });
+
+  it('a missing file yields no rules, without throwing', async () => {
+    const file = new RulesFile(join(dir, 'absent.json'), log);
+    expect(await file.current()).toBeNull();
+  });
+});

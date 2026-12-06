@@ -1,0 +1,167 @@
+/**
+ * The instance's rules file: zones, watched trackers, defaults.
+ *
+ * It is instance data and lives outside the repository; `EXAMPLE_rules.json`
+ * in the package shows the shape. The file is read at boot and again on each
+ * poll when its modification time changes, so a threshold change needs no
+ * restart. A file that fails to parse keeps the last good rules and reports
+ * once per bad version (the caller turns that into one `notice`).
+ */
+
+import { readFile, stat } from 'node:fs/promises';
+import type { FastifyBaseLogger } from 'fastify';
+import { DEFAULT_RULES_DEFAULTS, type Rules, type TrackerRuleEntry, type Zone } from './types.js';
+
+export class RulesFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RulesFileError';
+  }
+}
+
+/** Validate a parsed rules document. Throws RulesFileError with the first problem. */
+export function parseRules(doc: unknown): Rules {
+  const root = asObject(doc, 'the rules file');
+
+  const zones: Record<string, Zone> = {};
+  if (root.zones !== undefined) {
+    const raw = asObject(root.zones, 'zones');
+    for (const [name, value] of Object.entries(raw)) {
+      const z = asObject(value, `zones.${name}`);
+      zones[name] = {
+        latitude: num(z.latitude, `zones.${name}.latitude`, -90, 90),
+        longitude: num(z.longitude, `zones.${name}.longitude`, -180, 180),
+        radiusMeters: num(z.radiusMeters, `zones.${name}.radiusMeters`, 0),
+      };
+    }
+  }
+
+  const defaultsRaw = root.defaults === undefined ? {} : asObject(root.defaults, 'defaults');
+  const defaults = {
+    remindHours: optNum(defaultsRaw.remindHours, 'defaults.remindHours', 0) ?? DEFAULT_RULES_DEFAULTS.remindHours,
+    defaultAccuracyMeters:
+      optNum(defaultsRaw.defaultAccuracyMeters, 'defaults.defaultAccuracyMeters', 0) ??
+      DEFAULT_RULES_DEFAULTS.defaultAccuracyMeters,
+    staleHours: optNum(defaultsRaw.staleHours, 'defaults.staleHours', 0) ?? DEFAULT_RULES_DEFAULTS.staleHours,
+  };
+
+  const trackers: TrackerRuleEntry[] = [];
+  if (root.trackers !== undefined) {
+    if (!Array.isArray(root.trackers)) throw new RulesFileError('trackers must be a list');
+    root.trackers.forEach((value, i) => {
+      const where = `trackers[${i}]`;
+      const t = asObject(value, where);
+      const match = asObject(t.match, `${where}.match`);
+      const name = optString(match.name, `${where}.match.name`);
+      const id = optString(match.id, `${where}.match.id`);
+      if (name === undefined && id === undefined) {
+        throw new RulesFileError(`${where}.match needs a name or an id`);
+      }
+      const zone = optString(t.zone, `${where}.zone`);
+      if (zone !== undefined && !(zone in zones)) {
+        throw new RulesFileError(`${where}.zone names an unknown zone`);
+      }
+      const staleHours = optNum(t.staleHours, `${where}.staleHours`, 0);
+      trackers.push({
+        match: { ...(name !== undefined ? { name } : {}), ...(id !== undefined ? { id } : {}) },
+        ...(staleHours !== undefined ? { staleHours } : {}),
+        ...(zone !== undefined ? { zone } : {}),
+      });
+    });
+  }
+
+  return { zones, trackers, defaults };
+}
+
+export interface RulesSource {
+  /** The current rules, or null when there are none to apply. */
+  current(): Promise<Rules | null>;
+}
+
+export class RulesFile implements RulesSource {
+  private rules: Rules | null = null;
+  private loadedMtimeMs: number | null = null;
+  private reportedMtimeMs: number | null = null;
+
+  constructor(
+    private readonly path: string,
+    private readonly log: FastifyBaseLogger,
+    /** Called once per bad version of the file, with the parse problem. */
+    private readonly onInvalid: (message: string) => Promise<void> | void = () => {}
+  ) {}
+
+  async current(): Promise<Rules | null> {
+    let mtimeMs: number;
+    try {
+      mtimeMs = (await stat(this.path)).mtimeMs;
+    } catch (err) {
+      if (this.reportedMtimeMs !== -1) {
+        this.reportedMtimeMs = -1;
+        this.log.warn(
+          { err: (err as Error).message },
+          this.rules
+            ? 'Trackers: rules file unreadable, keeping the last good rules'
+            : 'Trackers: rules file unreadable, raising nothing until it is'
+        );
+      }
+      return this.rules;
+    }
+
+    if (mtimeMs === this.loadedMtimeMs) return this.rules;
+
+    try {
+      const text = await readFile(this.path, 'utf8');
+      let doc: unknown;
+      try {
+        doc = JSON.parse(text);
+      } catch (err) {
+        throw new RulesFileError(`not valid JSON (${(err as Error).message})`);
+      }
+      this.rules = parseRules(doc);
+      this.loadedMtimeMs = mtimeMs;
+      this.reportedMtimeMs = null;
+      this.log.info(
+        { trackers: this.rules.trackers.length, zones: Object.keys(this.rules.zones).length },
+        'Trackers: rules loaded'
+      );
+    } catch (err) {
+      if (this.reportedMtimeMs !== mtimeMs) {
+        this.reportedMtimeMs = mtimeMs;
+        const message = (err as Error).message;
+        this.log.warn({ err: message }, 'Trackers: rules file failed to parse, keeping the last good rules');
+        await this.onInvalid(message);
+      }
+    }
+    return this.rules;
+  }
+}
+
+// ── validation helpers ────────────────────────────────────────────────────
+
+function asObject(value: unknown, where: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RulesFileError(`${where} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function num(value: unknown, where: string, min?: number, max?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RulesFileError(`${where} must be a number`);
+  }
+  if (min !== undefined && value < min) throw new RulesFileError(`${where} must be at least ${min}`);
+  if (max !== undefined && value > max) throw new RulesFileError(`${where} must be at most ${max}`);
+  return value;
+}
+
+function optNum(value: unknown, where: string, min?: number): number | undefined {
+  return value === undefined ? undefined : num(value, where, min);
+}
+
+function optString(value: unknown, where: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new RulesFileError(`${where} must be a non-empty string`);
+  }
+  return value;
+}
