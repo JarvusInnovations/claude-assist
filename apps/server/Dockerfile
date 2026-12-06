@@ -22,6 +22,7 @@ COPY packages/ledger/package.json packages/ledger/package.json
 COPY packages/kitchen/package.json packages/kitchen/package.json
 COPY packages/training/package.json packages/training/package.json
 COPY packages/finance/package.json packages/finance/package.json
+COPY packages/trackers/package.json packages/trackers/package.json
 COPY packages/screen/package.json packages/screen/package.json
 COPY apps/server/package.json apps/server/package.json
 COPY apps/admin apps/admin
@@ -44,6 +45,7 @@ COPY packages/briefing packages/briefing
 COPY packages/pages packages/pages
 COPY packages/approvals packages/approvals
 COPY packages/finance packages/finance
+COPY packages/trackers packages/trackers
 COPY packages/invoker packages/invoker
 COPY packages/ledger packages/ledger
 COPY packages/kitchen packages/kitchen
@@ -69,6 +71,7 @@ RUN cd packages/kitchen && bun run build
 # After briefing: training imports its calendar-read boundary.
 RUN cd packages/training && bun run build
 RUN cd packages/screen && bun run build
+RUN cd packages/trackers && bun run build
 
 # Production image
 FROM base AS runner
