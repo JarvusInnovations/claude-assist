@@ -78,9 +78,6 @@ function parseJsonField(value: unknown): unknown {
   }
 }
 
-const TRACKER_COLUMNS =`id, provider, provider_tracker_id, name, kind, first_seen_at, last_polled_at,
-  missing_since, last_fix_id, last_fix_at, last_latitude, last_longitude, last_accuracy_meters`;
-
 export class PgTrackerStore implements TrackerStore {
   constructor(private sql: postgres.Sql) {}
 
@@ -108,7 +105,7 @@ export class PgTrackerStore implements TrackerStore {
         kind = EXCLUDED.kind,
         last_polled_at = EXCLUDED.last_polled_at,
         missing_since = NULL
-      RETURNING ${this.sql.unsafe(TRACKER_COLUMNS)}
+      RETURNING *
     `;
     return row!;
   }
@@ -158,13 +155,13 @@ export class PgTrackerStore implements TrackerStore {
 
   async listTrackers(): Promise<TrackerRow[]> {
     return this.sql<TrackerRow[]>`
-      SELECT ${this.sql.unsafe(TRACKER_COLUMNS)} FROM trackers.trackers ORDER BY name, id
+      SELECT * FROM trackers.trackers ORDER BY name, id
     `;
   }
 
   async getTracker(id: string): Promise<TrackerRow | null> {
     const [row] = await this.sql<TrackerRow[]>`
-      SELECT ${this.sql.unsafe(TRACKER_COLUMNS)} FROM trackers.trackers WHERE id = ${id}
+      SELECT * FROM trackers.trackers WHERE id = ${id}
     `;
     return row ?? null;
   }
