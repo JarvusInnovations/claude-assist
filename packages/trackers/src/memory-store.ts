@@ -1,0 +1,184 @@
+/**
+ * In-memory TrackerStore — the seam the poller and rules tests drive.
+ *
+ * It reproduces the invariants the migration enforces, because the module's
+ * behaviour depends on them: fixes are unique on (tracker, fix time), the
+ * denormalized newest fix only moves forward, and at most one condition per
+ * (tracker, rule) is open.
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { ConditionQuery, FixQuery, TrackerStore, UpsertTrackerInput } from './store.js';
+import type {
+  AlertPriority,
+  ConditionRow,
+  FixRow,
+  ProviderFix,
+  RuleName,
+  TrackerRow,
+} from './types.js';
+
+export class MemoryTrackerStore implements TrackerStore {
+  readonly trackers: TrackerRow[] = [];
+  readonly fixes: FixRow[] = [];
+  readonly conditions: ConditionRow[] = [];
+  readonly clientIds = new Map<string, string>();
+
+  async ensureClientId(provider: string, mint: () => string): Promise<string> {
+    if (!this.clientIds.has(provider)) this.clientIds.set(provider, mint());
+    return this.clientIds.get(provider)!;
+  }
+
+  async upsertTracker(input: UpsertTrackerInput, polledAt: Date): Promise<TrackerRow> {
+    const existing = this.trackers.find(
+      (t) => t.provider === input.provider && t.provider_tracker_id === input.providerTrackerId
+    );
+    if (existing) {
+      existing.name = input.name;
+      existing.kind = input.kind;
+      existing.last_polled_at = polledAt;
+      existing.missing_since = null;
+      return { ...existing };
+    }
+    const row: TrackerRow = {
+      id: randomUUID(),
+      provider: input.provider,
+      provider_tracker_id: input.providerTrackerId,
+      name: input.name,
+      kind: input.kind,
+      first_seen_at: polledAt,
+      last_polled_at: polledAt,
+      missing_since: null,
+      last_fix_id: null,
+      last_fix_at: null,
+      last_latitude: null,
+      last_longitude: null,
+      last_accuracy_meters: null,
+    };
+    this.trackers.push(row);
+    return { ...row };
+  }
+
+  async insertFix(
+    trackerId: string,
+    fix: ProviderFix,
+    raw: unknown,
+    observedAt: Date
+  ): Promise<FixRow | null> {
+    if (this.fixes.some((f) => f.tracker_id === trackerId && f.fix_at.getTime() === fix.at.getTime())) {
+      return null;
+    }
+    const row: FixRow = {
+      id: randomUUID(),
+      tracker_id: trackerId,
+      fix_at: fix.at,
+      latitude: fix.latitude,
+      longitude: fix.longitude,
+      accuracy_meters: fix.accuracyMeters,
+      observed_at: observedAt,
+      raw: raw ?? {},
+    };
+    this.fixes.push(row);
+    const tracker = this.trackers.find((t) => t.id === trackerId);
+    if (tracker && (tracker.last_fix_at === null || tracker.last_fix_at < row.fix_at)) {
+      tracker.last_fix_id = row.id;
+      tracker.last_fix_at = row.fix_at;
+      tracker.last_latitude = row.latitude;
+      tracker.last_longitude = row.longitude;
+      tracker.last_accuracy_meters = row.accuracy_meters;
+    }
+    return { ...row };
+  }
+
+  async markMissing(provider: string, seenIds: string[], at: Date): Promise<number> {
+    let n = 0;
+    for (const t of this.trackers) {
+      if (t.provider === provider && t.missing_since === null && !seenIds.includes(t.provider_tracker_id)) {
+        t.missing_since = at;
+        n++;
+      }
+    }
+    return n;
+  }
+
+  async listTrackers(): Promise<TrackerRow[]> {
+    return [...this.trackers]
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map((t) => ({ ...t }));
+  }
+
+  async getTracker(id: string): Promise<TrackerRow | null> {
+    const t = this.trackers.find((row) => row.id === id);
+    return t ? { ...t } : null;
+  }
+
+  async listFixes(trackerId: string, query: FixQuery): Promise<FixRow[]> {
+    return this.fixes
+      .filter(
+        (f) =>
+          f.tracker_id === trackerId &&
+          (!query.since || f.fix_at >= query.since) &&
+          (!query.until || f.fix_at <= query.until)
+      )
+      .sort((a, b) => b.fix_at.getTime() - a.fix_at.getTime())
+      .slice(0, query.limit)
+      .map((f) => ({ ...f }));
+  }
+
+  async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {
+    const c = this.conditions.find((row) => row.tracker_id === trackerId && row.rule === rule && !row.closed_at);
+    return c ? { ...c } : null;
+  }
+
+  async openCondition(input: {
+    trackerId: string;
+    rule: RuleName;
+    priority: AlertPriority;
+    openedAt: Date;
+    openedFixId: string | null;
+  }): Promise<ConditionRow> {
+    if (await this.getOpenCondition(input.trackerId, input.rule)) {
+      throw new Error('duplicate key value violates unique constraint "idx_trackers_conditions_open"');
+    }
+    const row: ConditionRow = {
+      id: randomUUID(),
+      tracker_id: input.trackerId,
+      rule: input.rule,
+      priority: input.priority,
+      opened_at: input.openedAt,
+      opened_fix_id: input.openedFixId,
+      announced_at: null,
+      last_reminded_at: null,
+      closed_at: null,
+    };
+    this.conditions.push(row);
+    return { ...row };
+  }
+
+  private condition(id: string): ConditionRow {
+    const c = this.conditions.find((row) => row.id === id);
+    if (!c) throw new Error(`no condition ${id}`);
+    return c;
+  }
+
+  async markAnnounced(conditionId: string, at: Date): Promise<void> {
+    this.condition(conditionId).announced_at = at;
+  }
+
+  async markReminded(conditionId: string, at: Date): Promise<void> {
+    this.condition(conditionId).last_reminded_at = at;
+  }
+
+  async closeCondition(conditionId: string, at: Date): Promise<void> {
+    const c = this.condition(conditionId);
+    if (!c.closed_at) c.closed_at = at;
+  }
+
+  async listConditions(query: ConditionQuery): Promise<ConditionRow[]> {
+    return this.conditions
+      .filter((c) => !query.openOnly || !c.closed_at)
+      .sort((a, b) => b.opened_at.getTime() - a.opened_at.getTime())
+      .slice(0, query.limit)
+      .map((c) => ({ ...c }));
+  }
+}
