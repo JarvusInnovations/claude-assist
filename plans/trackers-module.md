@@ -4,6 +4,7 @@ depends: []
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 286
 ---
 
 # Plan: Trackers module — poll, log and alert on Bluetooth tracker fixes
