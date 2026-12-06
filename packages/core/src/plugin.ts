@@ -100,6 +100,28 @@ export interface PluginOptions {
   approvalsConfig?: ApprovalsPluginConfig;
   /** Configuration for the personal-finance plugin */
   financeConfig?: FinancePluginConfig;
+  /** Configuration for the trackers plugin */
+  trackersConfig?: TrackersPluginConfig;
+}
+
+/**
+ * Configuration for the trackers plugin (Bluetooth tracker location log with
+ * stale and left-zone alerts). See `specs/modules/trackers.md`.
+ *
+ * Accounts, trackers and places are instance data: the vendor account arrives
+ * here, the trackers and zones live in the instance's rules file.
+ */
+export interface TrackersPluginConfig {
+  /** Vendor account (TRACKERS_TILE_EMAIL). Both this and the password, or the provider is off. */
+  tileEmail?: string;
+  /** Vendor account password (TRACKERS_TILE_PASSWORD). */
+  tilePassword?: string;
+  /** Poll interval in minutes (TRACKERS_POLL_MINUTES, default 5). */
+  pollMinutes?: number;
+  /** Path to the instance's rules file (TRACKERS_RULES_FILE). Unset ⇒ poll and store, raise nothing. */
+  rulesFile?: string;
+  /** Keep the routes, stop the poll (TRACKERS_DISABLE_SYNC or DISABLE_SYNCS). */
+  disableSync?: boolean;
 }
 
 /**
@@ -1104,6 +1126,7 @@ export function createPlugin(
       invokerConfig: opts.invokerConfig,
       approvalsConfig: opts.approvalsConfig,
       financeConfig: opts.financeConfig,
+      trackersConfig: opts.trackersConfig,
     };
 
     fastify.log.info(`Loading plugin: ${name}`);
