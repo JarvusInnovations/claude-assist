@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'bun:test';
+import Fastify from 'fastify';
+import type { Scheduler } from '@jarvus/claude-assist-core';
+import trackersPlugin, { heartbeatThreshold, pollCron } from './index.js';
+import { MemoryTrackerStore } from './memory-store.js';
+import { registerTrackerRoutes } from './routes.js';
+
+const T0 = new Date('2026-01-01T00:00:00Z');
+const HOUR = 60 * 60 * 1000;
+
+async function seeded() {
+  const store = new MemoryTrackerStore();
+  const bike = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: 'TILE' }, T0);
+  await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-2', name: 'EXAMPLE keys', kind: 'TILE' }, T0);
+  for (const h of [0, 1, 2]) {
+    await store.insertFix(bike.id, { at: new Date(T0.getTime() + h * HOUR), latitude: 0.001 * h, longitude: 0, accuracyMeters: 30 }, {}, T0);
+  }
+  await store.openCondition({ trackerId: bike.id, rule: 'stale', priority: 'notice', openedAt: T0, openedFixId: null });
+  const app = Fastify();
+  await app.register(registerTrackerRoutes, { store, now: () => new Date(T0.getTime() + 3 * HOUR) });
+  return { app, store, bike };
+}
+
+describe('routes', () => {
+  it('GET /trackers lists every tracker with its newest fix, age and open conditions', async () => {
+    const { app } = await seeded();
+    const res = await app.inject({ method: 'GET', url: '/trackers' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.count).toBe(2);
+    const bike = body.trackers.find((t: { name: string }) => t.name === 'EXAMPLE bike');
+    expect(bike.last_fix).toMatchObject({ latitude: 0.002, accuracy_meters: 30, age_seconds: 3600 });
+    expect(bike.open_conditions).toHaveLength(1);
+    const keys = body.trackers.find((t: { name: string }) => t.name === 'EXAMPLE keys');
+    expect(keys.last_fix).toBeNull();
+  });
+
+  it('GET /trackers/:id/fixes returns the log newest first, with since/until/limit', async () => {
+    const { app, bike } = await seeded();
+    const all = (await app.inject({ method: 'GET', url: `/trackers/${bike.id}/fixes` })).json();
+    expect(all.fixes.map((f: { latitude: number }) => f.latitude)).toEqual([0.002, 0.001, 0]);
+
+    const windowed = (
+      await app.inject({
+        method: 'GET',
+        url: `/trackers/${bike.id}/fixes?since=2026-01-01T00:30:00Z&until=2026-01-01T02:00:00Z&limit=1`,
+      })
+    ).json();
+    expect(windowed.fixes).toHaveLength(1);
+    expect(windowed.fixes[0].latitude).toBe(0.002);
+
+    expect((await app.inject({ method: 'GET', url: `/trackers/${bike.id}/fixes?since=garbage` })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/trackers/not-a-uuid/fixes' })).statusCode).toBe(400);
+    expect(
+      (await app.inject({ method: 'GET', url: '/trackers/00000000-0000-4000-8000-000000000000/fixes' })).statusCode
+    ).toBe(404);
+  });
+
+  it('GET /trackers/conditions?open=true returns only open conditions', async () => {
+    const { app, store, bike } = await seeded();
+    const closed = await store.openCondition({ trackerId: bike.id, rule: 'left-zone', priority: 'interrupt', openedAt: T0, openedFixId: null });
+    await store.closeCondition(closed.id, T0);
+    const open = (await app.inject({ method: 'GET', url: '/trackers/conditions?open=true' })).json();
+    expect(open.count).toBe(1);
+    const recent = (await app.inject({ method: 'GET', url: '/trackers/conditions' })).json();
+    expect(recent.count).toBe(2);
+  });
+});
+
+describe('scheduling helpers', () => {
+  it('derives the cron and the heartbeat threshold from pollMinutes', () => {
+    expect(pollCron(5)).toBe('*/5 * * * *');
+    expect(pollCron(120)).toBe('0 */2 * * *');
+    expect(heartbeatThreshold(5)).toBe('30 minutes');
+    expect(heartbeatThreshold(15)).toBe('90 minutes');
+  });
+});
+
+describe('unconfigured boot', () => {
+  it('registers the routes, schedules nothing, and says so in one log line', async () => {
+    const lines: Array<{ msg: string }> = [];
+    const app = Fastify({
+      logger: { level: 'info', stream: { write: (s: string) => void lines.push(JSON.parse(s)) } },
+    });
+    const registered: string[] = [];
+    const scheduler: Scheduler = {
+      register: (task) => void registered.push(task.name),
+      list: () => [],
+      trigger: async () => {},
+      stop: () => {},
+    };
+    app.decorate('scheduler', scheduler);
+    // The unconfigured path never queries; a throwing stand-in proves it.
+    app.decorate('sql', new Proxy(() => {}, { apply: () => { throw new Error('no database in this test'); } }) as never);
+
+    await app.register(trackersPlugin, { trackersConfig: { rulesFile: '/nonexistent/rules.json' } });
+    await app.ready();
+
+    expect(registered).toEqual([]);
+    expect(app.hasRoute({ method: 'GET', url: '/trackers' })).toBe(true);
+    expect(app.hasRoute({ method: 'GET', url: '/trackers/:id/fixes' })).toBe(true);
+    expect(app.hasRoute({ method: 'GET', url: '/trackers/conditions' })).toBe(true);
+    const own = lines.filter((l) => l.msg.startsWith('Trackers'));
+    expect(own).toHaveLength(1);
+    expect(own[0]!.msg).toContain('no provider configured');
+    await app.close();
+  });
+});
