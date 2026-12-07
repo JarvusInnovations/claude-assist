@@ -173,7 +173,10 @@ has it, a second task brings those fixes into the log.
   the vendor's cap, so no fix is lost to truncation. It sorts and removes
   duplicate times.
 - A history fix is inserted only when its time is new for that tracker. A fix
-  the poll already stored is kept as it is, with its reporter.
+  the poll already stored is kept as it is, with its reporter. The other way
+  round, when the poll later reports a fix that history stored first, the
+  poll's report replaces it in place (same fix, now `source: poll`), because it
+  carries the reporter a `stranger-ping` needs.
 - A stored fix says where it came from: `source` is `poll` or `history`.
 - **A history fix has no reporter.** It is `unknown` by class, with empty
   `details`. So it never opens, closes or re-announces a `stranger-ping`, and it
@@ -184,7 +187,10 @@ has it, a second task brings those fixes into the log.
   evaluates rules as usual.
 - A failed run writes what it had fetched for the trackers that finished, moves
   only their cursors, and does not touch the poll or its heartbeat. The history
-  task has its own heartbeat.
+  task has its own heartbeat, `trackers:history`, beaten only by a run in which
+  every tracker asked answered (threshold: four history intervals). An account
+  without the feature therefore lets it go stale, which says to turn it off.
+- With no rules file nothing is watched, so the task is not scheduled.
 - The estimate and the map use history fixes like any other. An own-phone visit
   that only history saw is not known to be own, so it does not end an episode.
 
@@ -214,7 +220,7 @@ poll.
   open it. A fix with no accuracy uses `defaultAccuracyMeters` (default 150).
 - **`stranger-ping`** is the "it is somewhere I did not leave it" alarm. The
   **anchor** is the newest own fix. A tracker with no own fix on record uses its
-  oldest stored fix. The test is plain distance, `distance > jitterMeters`, with
+  oldest fix stored by the poll. The test is plain distance, `distance > jitterMeters`, with
   no allowance for accuracy: the default is tight (75 meters) on purpose, and a
   false alarm is preferred to a missed one. It is on for every watched tracker
   unless its entry says `"strangerPing": false`, and `jitterMeters` is set per
@@ -255,7 +261,8 @@ Schema `trackers`.
 
 `trackers.trackers` also holds `is_reporter`.
 
-Fixes are never updated or pruned by the module. At one row per movement this is
+Fixes are never pruned by the module, and never updated except where the poll's
+report replaces a history fix at the same time. At one row per movement this is
 small for years.
 
 ## Configuration
