@@ -19,6 +19,18 @@
  *   GET  tiles/{tile_id}                 → result.{tile_uuid, name, tile_type,
  *                                           last_tile_state.{latitude, longitude,
  *                                           h_accuracy, timestamp, ...}}
+ *   GET  tiles/location/history/{tile_uuid}?aggregation=False&start_ts=&end_ts=
+ *                                         → result.location_updates[].{latitude,
+ *                                           longitude, location_timestamp,
+ *                                           precision, raw_precision, tile_uuid}
+ *
+ * The history call is the vendor's paid feature. Its contract was measured on
+ * a live paid account (2026-12-07): times in epoch milliseconds, entries not
+ * sorted and a few times repeated, no reporter, no paging token, at most
+ * 10,000 entries per answer with the OLDEST dropped past that (and
+ * `complete_history` does not say so), about 30 days kept, a longer range
+ * accepted and clamped. `fixtures/tile/location-history.json` has that shape
+ * with invented values.
  *
  * "List trackers with state" is therefore one list call plus one detail call
  * per tracker, issued one at a time. A detail call answering 412 is a tracker
@@ -60,6 +72,15 @@ export const TILE_USER_AGENT = 'Tile/4774 CFNetwork/1312 Darwin/21.0.0';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
+/** The most entries one history answer holds; past it the vendor drops the oldest. */
+export const TILE_HISTORY_CAP = 10_000;
+/** History is asked for in windows of this length. */
+export const TILE_HISTORY_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+/** A capped window is halved down to this length, and no further. */
+const MIN_HISTORY_WINDOW_MS = 60 * 1000;
+/** The pause between two history requests, to space calls politely. */
+const DEFAULT_HISTORY_DELAY_MS = 1_000;
+
 /** Injection seam for tests: mock at the client boundary, never the logic. */
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -76,6 +97,12 @@ export interface TileProviderConfig {
   timeoutMs?: number;
   /** Override for tests only. */
   baseUrl?: string;
+  /** The pause between two history requests, in ms (default 1000; tests pass 0). */
+  historyDelayMs?: number;
+  /** How the pause is waited. Override for tests only. */
+  sleep?: (ms: number) => Promise<void>;
+  /** The vendor's per-answer cap. Override for tests only. */
+  historyCap?: number;
 }
 
 /**
@@ -101,6 +128,8 @@ export class TileProvider implements TrackerProvider {
   private loginPromise: Promise<Session> | null = null;
   /** Cookies the vendor set, sent back on every request (pytile's cookie jar). */
   private cookies = new Map<string, string>();
+  /** When the last history request was sent (ms), for pacing. */
+  private lastHistoryAt: number | null = null;
 
   constructor(
     private readonly config: TileProviderConfig,
@@ -139,6 +168,58 @@ export class TileProvider implements TrackerProvider {
       }
       return out;
     });
+  }
+
+  /**
+   * The vendor's location history for one tracker, oldest first, one fix per
+   * time. Asked in windows of 3 days; a window that comes back at the cap is
+   * halved and asked again, because the vendor drops the oldest entries past
+   * it. Requests are spaced by `historyDelayMs`.
+   */
+  async listHistory(providerTrackerId: string, from: Date, to: Date): Promise<ProviderFix[]> {
+    const cap = this.config.historyCap ?? TILE_HISTORY_CAP;
+    const all: ProviderFix[] = [];
+    // Windows still to ask, oldest first.
+    const pending: Array<[number, number]> = [];
+    for (let start = from.getTime(); start < to.getTime(); start += TILE_HISTORY_WINDOW_MS) {
+      pending.push([start, Math.min(start + TILE_HISTORY_WINDOW_MS, to.getTime())]);
+    }
+    while (pending.length > 0) {
+      const [start, end] = pending.shift()!;
+      const fixes = await this.withSession(() => this.historyWindow(providerTrackerId, start, end));
+      if (fixes.length >= cap && end - start > MIN_HISTORY_WINDOW_MS) {
+        const mid = start + Math.floor((end - start) / 2);
+        pending.unshift([start, mid], [mid, end]);
+        this.log.debug({ windowMs: end - start }, 'Trackers: history window at the cap, halving');
+        continue;
+      }
+      if (fixes.length >= cap) {
+        this.log.warn({ windowMs: end - start }, 'Trackers: history window still at the cap at its smallest; older fixes in it may be lost');
+      }
+      all.push(...fixes);
+    }
+    return sortHistory(all);
+  }
+
+  private async historyWindow(providerTrackerId: string, start: number, end: number): Promise<ProviderFix[]> {
+    await this.paceHistory();
+    const query = new URLSearchParams({ aggregation: 'False', start_ts: String(start), end_ts: String(end) });
+    const body = await this.request(
+      'GET',
+      `tiles/location/history/${encodeURIComponent(providerTrackerId)}?${query.toString()}`,
+      undefined,
+      { history: true }
+    );
+    return mapHistory(body, providerTrackerId);
+  }
+
+  private async paceHistory(): Promise<void> {
+    const delay = this.config.historyDelayMs ?? DEFAULT_HISTORY_DELAY_MS;
+    if (delay > 0 && this.lastHistoryAt !== null) {
+      const wait = this.lastHistoryAt + delay - Date.now();
+      if (wait > 0) await (this.config.sleep ?? sleep)(wait);
+    }
+    this.lastHistoryAt = Date.now();
   }
 
   // ── session ─────────────────────────────────────────────────────────────
@@ -211,7 +292,7 @@ export class TileProvider implements TrackerProvider {
     method: 'GET' | 'PUT' | 'POST',
     path: string,
     form?: Record<string, string>,
-    opts: { skipStatus?: number } = {}
+    opts: { skipStatus?: number; history?: boolean } = {}
   ): Promise<unknown> {
     const clientId = await this.ensureClientId();
     const headers: Record<string, string> = {
@@ -237,15 +318,24 @@ export class TileProvider implements TrackerProvider {
         signal: AbortSignal.timeout(this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       });
     } catch (err) {
-      throw new TrackerProviderError('unavailable', `${method} ${pathLabel(path)}: ${(err as Error).message}`, {
-        cause: err,
-      });
+      throw new TrackerProviderError(
+        'unavailable',
+        `${method} ${pathLabel(path)}: ${scrubIds((err as Error).message, path)}`
+      );
     }
 
     this.keepCookies(response);
 
     if (opts.skipStatus !== undefined && response.status === opts.skipStatus) {
       return SKIPPED;
+    }
+    if (opts.history && (response.status === 402 || response.status === 403)) {
+      // The session is good (the list call just worked on it); the account
+      // does not have the paid feature.
+      throw new TrackerProviderError(
+        'unavailable',
+        `${method} ${pathLabel(path)}: location history is not available to this account (HTTP ${response.status})`
+      );
     }
     if (response.status === 401 || response.status === 403) {
       throw new TrackerProviderError(
@@ -288,6 +378,8 @@ export class TileProvider implements TrackerProvider {
 
 /** A detail call answered with the status the caller chose to skip. */
 const SKIPPED = Symbol('skipped');
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // ── response reading ──────────────────────────────────────────────────────
 
@@ -378,6 +470,49 @@ function readFix(state: unknown, tile: Record<string, unknown>): ProviderFix | n
   };
 }
 
+/**
+ * Map one history answer onto the seam. Exported for tests. Each entry has a
+ * time, a position and an accuracy (`precision`, meters), nothing else: no
+ * reporter, and empty details. `raw_precision` is not kept.
+ */
+export function mapHistory(body: unknown, requestedId: string): ProviderFix[] {
+  const result = readObject(readResult(body, 'location history'));
+  if (!result) throw contract('location history: result is not an object');
+  const updates = result.location_updates;
+  if (!Array.isArray(updates)) throw contract('location history: location_updates is not a list');
+  return updates.map((entry) => {
+    const e = readObject(entry);
+    if (!e) throw contract('location history: an entry is not an object');
+    if (typeof e.tile_uuid === 'string' && e.tile_uuid !== requestedId) {
+      throw contract('location history: an entry is for another tracker');
+    }
+    const at = normalizeTimestamp(e.location_timestamp);
+    if (at === null) throw contract('location history: an entry has no usable location_timestamp');
+    const { latitude, longitude, precision } = e;
+    if (!isCoordinate(latitude, 90) || !isCoordinate(longitude, 180)) {
+      throw contract('location history: an entry has no usable latitude/longitude');
+    }
+    return {
+      at,
+      latitude,
+      longitude,
+      accuracyMeters: typeof precision === 'number' && Number.isFinite(precision) && precision >= 0 ? precision : null,
+      reportedBy: null,
+      details: {},
+    };
+  });
+}
+
+/**
+ * Oldest first, one fix per time. Where the vendor repeats a time, the most
+ * precise entry is kept (an unknown accuracy counts as the least precise).
+ */
+export function sortHistory(fixes: ProviderFix[]): ProviderFix[] {
+  const acc = (f: ProviderFix) => f.accuracyMeters ?? Number.POSITIVE_INFINITY;
+  const sorted = [...fixes].sort((a, b) => a.at.getTime() - b.at.getTime() || acc(a) - acc(b));
+  return sorted.filter((f, i) => i === 0 || f.at.getTime() !== sorted[i - 1]!.at.getTime());
+}
+
 function isCoordinate(value: unknown, bound: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= bound;
 }
@@ -398,8 +533,33 @@ function contract(message: string): TrackerProviderError {
   return new TrackerProviderError('contract', message);
 }
 
-/** Never log a client or tracker id in a path. */
-function pathLabel(path: string): string {
-  if (path === 'tiles/tile_states') return path;
-  return path.replace(/^(clients|tiles)\/[^/]+/, '$1/:id');
+/**
+ * The path as it may appear in an error or a log line: never a client or
+ * tracker id, and never the query. The history path carries the tracker id
+ * after `tiles/location/history/`, not right after `tiles/`. Exported for tests.
+ */
+/** Replace each id segment of `path` that `pathLabel` masks wherever it appears in `message`. */
+function scrubIds(message: string, path: string): string {
+  const kept = new Set(pathLabel(path).split('/'));
+  let out = message;
+  for (const segment of path.split('?', 1)[0]!.split('/')) {
+    if (!segment || kept.has(segment)) continue;
+    for (const form of new Set([segment, safeDecode(segment)])) out = out.split(form).join(':id');
+  }
+  return out;
+}
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+export function pathLabel(path: string): string {
+  const bare = path.split('?', 1)[0]!;
+  if (bare === 'tiles/tile_states') return bare;
+  if (bare.startsWith('tiles/location/history/')) return 'tiles/location/history/:id';
+  return bare.replace(/^(clients|tiles)\/[^/]+/, '$1/:id');
 }

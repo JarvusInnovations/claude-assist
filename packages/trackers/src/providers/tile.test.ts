@@ -15,10 +15,14 @@ import {
   TileProvider,
   TILE_STATE_DETAIL_KEYS,
   TILE_TRACKER_DETAIL_KEYS,
+  mapHistory,
   mapTile,
   normalizeTimestamp,
+  pathLabel,
+  TILE_HISTORY_WINDOW_MS,
   type ClientIdStore,
   type FetchLike,
+  type TileProviderConfig,
 } from './tile.js';
 import registerClient from './fixtures/tile/register-client.json';
 import openSession from './fixtures/tile/open-session.json';
@@ -27,6 +31,7 @@ import detailBike from './fixtures/tile/tile-detail-bike.json';
 import detailKeys from './fixtures/tile/tile-detail-keys-seconds.json';
 import detailNoState from './fixtures/tile/tile-detail-no-state.json';
 import detailLive from './fixtures/tile/tile-detail-live-shape.json';
+import locationHistory from './fixtures/tile/location-history.json';
 
 const log = {
   info: () => {},
@@ -45,7 +50,7 @@ const ID2 = '00000000-0000-4000-8000-000000000002';
 const ID3 = '00000000-0000-4000-8000-000000000003';
 
 type Reply = { status: number; body?: unknown; cookie?: string };
-type Route = Reply | (() => Reply);
+type Route = Reply | ((path: string) => Reply);
 
 interface Call {
   method: string;
@@ -63,7 +68,8 @@ function fakeVendor(routes: Record<string, Route | Route[]>) {
   const fetchImpl: FetchLike = async (url, init) => {
     const path = url.slice(BASE.length + 1);
     const method = init?.method ?? 'GET';
-    const key = `${method} ${path.startsWith('clients/') ? path.replace(/^clients\/[^/]+/, 'clients/:id') : path}`;
+    const bare = path.split('?', 1)[0]!;
+    const key = `${method} ${bare.startsWith('clients/') ? bare.replace(/^clients\/[^/]+/, 'clients/:id') : bare}`;
     calls.push({
       method,
       path,
@@ -73,7 +79,7 @@ function fakeVendor(routes: Record<string, Route | Route[]>) {
     const queue = queues.get(key);
     if (!queue || queue.length === 0) return new Response('not routed', { status: 404 });
     const route = queue.length > 1 ? queue.shift()! : queue[0]!;
-    const reply = typeof route === 'function' ? route() : route;
+    const reply = typeof route === 'function' ? route(path) : route;
     const headers = new Headers({ 'content-type': 'application/json' });
     if (reply.cookie) headers.append('set-cookie', reply.cookie);
     return new Response(reply.body === undefined ? '' : JSON.stringify(reply.body), {
@@ -105,9 +111,14 @@ const happyRoutes = () => ({
   [`GET tiles/${ID3}`]: { status: 200, body: detailNoState },
 });
 
-function provider(fetchImpl: FetchLike, clientIds = new MemoryClientIds(), now = () => new Date('2026-01-01T00:00:00Z')) {
+function provider(
+  fetchImpl: FetchLike,
+  clientIds = new MemoryClientIds(),
+  now = () => new Date('2026-01-01T00:00:00Z'),
+  extra: Partial<TileProviderConfig> = {}
+) {
   return new TileProvider(
-    { email: 'fake-account', password: 'fake-password', baseUrl: BASE },
+    { email: 'fake-account', password: 'fake-password', baseUrl: BASE, historyDelayMs: 0, ...extra },
     clientIds,
     log,
     fetchImpl,
@@ -398,5 +409,182 @@ describe('TileProvider — the live detail shape', () => {
   it('leaves the vendor payload it was given untouched', async () => {
     await liveBackpack();
     expect(detailLive.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
+  });
+});
+
+describe('TileProvider.listHistory', () => {
+  const ID5 = '00000000-0000-4000-8000-000000000005';
+  const HISTORY = `GET tiles/location/history/${ID5}`;
+  const FROM = new Date('2025-12-31T00:00:00Z');
+  const TO = new Date('2026-01-01T00:00:00Z');
+
+  /** The query of each history request, as numbers. */
+  const windows = (calls: Call[]) =>
+    calls
+      .filter((c) => c.path.startsWith('tiles/location/history/'))
+      .map((c) => {
+        const q = new URLSearchParams(c.path.split('?')[1]);
+        return { aggregation: q.get('aggregation'), start: Number(q.get('start_ts')), end: Number(q.get('end_ts')) };
+      });
+
+  async function failure(p: Promise<unknown>): Promise<TrackerProviderError> {
+    try {
+      await p;
+    } catch (err) {
+      expect(err).toBeInstanceOf(TrackerProviderError);
+      return err as TrackerProviderError;
+    }
+    throw new Error('expected a TrackerProviderError');
+  }
+
+  it('maps the measured shape to fixes with accuracy, no reporter and empty details', () => {
+    const fixes = mapHistory(locationHistory, ID5);
+    expect(fixes).toHaveLength(5);
+    expect(fixes[0]).toEqual({
+      at: new Date('2025-12-31T23:00:00.000Z'),
+      latitude: 0.0003,
+      longitude: -0.0002,
+      accuracyMeters: 12.5,
+      reportedBy: null,
+      details: {},
+    });
+    expect(JSON.stringify(fixes)).not.toContain('raw_precision');
+    expect(JSON.stringify(fixes)).not.toContain(ID5);
+  });
+
+  it('comes out sorted and distinct, keeping the most precise of a repeated time', async () => {
+    const { fetchImpl } = fakeVendor({ ...happyRoutes(), [HISTORY]: { status: 200, body: locationHistory } });
+    const fixes = await provider(fetchImpl).listHistory(ID5, new Date('2025-12-31T20:00:00Z'), TO);
+    expect(fixes.map((f) => [f.at.toISOString(), f.accuracyMeters])).toEqual([
+      ['2025-12-31T21:00:00.000Z', 40],
+      ['2025-12-31T22:00:00.000Z', 20],
+      ['2025-12-31T23:00:00.000Z', 12.5],
+    ]);
+    expect(fixes.every((f) => f.reportedBy === null)).toBe(true);
+  });
+
+  it('asks on the same session and headers, with aggregation=False and epoch-ms bounds, in windows of 3 days', async () => {
+    const { fetchImpl, calls } = fakeVendor({
+      ...happyRoutes(),
+      [HISTORY]: { status: 200, body: { ...locationHistory, result: { complete_history: 'Y', location_updates: [] } } },
+    });
+    const p = provider(fetchImpl);
+    await p.listTrackers();
+    const from = new Date(TO.getTime() - 7 * 24 * 3_600_000);
+    await p.listHistory(ID5, from, TO);
+    expect(calls.filter((c) => c.path.endsWith('/sessions'))).toHaveLength(1);
+    const history = calls.filter((c) => c.path.startsWith('tiles/location/history/'));
+    expect(history[0]!.path.split('?')[0]).toBe(`tiles/location/history/${ID5}`);
+    expect(history[0]!.headers.Cookie).toBe('SESSION=fake-session-token');
+    expect(history[0]!.headers.tile_app_id).toBe(TILE_APP_ID);
+    const w = windows(calls);
+    expect(w.map((x) => x.aggregation)).toEqual(['False', 'False', 'False']);
+    expect(w.map((x) => x.end - x.start)).toEqual([TILE_HISTORY_WINDOW_MS, TILE_HISTORY_WINDOW_MS, 24 * 3_600_000]);
+    expect(w[0]!.start).toBe(from.getTime());
+    expect(w[1]!.start).toBe(w[0]!.end);
+    expect(w[2]!.end).toBe(TO.getTime());
+  });
+
+  it('halves a window that comes back at the cap and asks again, so no fix is lost', async () => {
+    // A vendor holding one fix every hour, answering at most 4 per request
+    // and dropping the oldest past that, as measured.
+    const hourly = (path: string): Reply => {
+      const q = new URLSearchParams(path.split('?')[1]);
+      const start = Number(q.get('start_ts'));
+      const end = Number(q.get('end_ts'));
+      const all = [];
+      for (let t = Math.ceil(start / 3_600_000) * 3_600_000; t <= end; t += 3_600_000) {
+        all.push({ latitude: 0, longitude: 0, location_timestamp: t, precision: 10, raw_precision: 8, tile_uuid: ID5 });
+      }
+      const kept = all.slice(-4).reverse(); // newest kept, and not in order
+      return { status: 200, body: { result: { complete_history: 'Y', location_updates: kept }, result_code: 0 } };
+    };
+    const { fetchImpl, calls } = fakeVendor({ ...happyRoutes(), [HISTORY]: hourly });
+    const from = new Date('2025-12-31T14:00:00Z');
+    const fixes = await provider(fetchImpl, undefined, undefined, { historyCap: 4 }).listHistory(ID5, from, TO);
+    // Every hour from 14:00 to 00:00, inclusive: 11 fixes, none lost.
+    expect(fixes.map((f) => f.at.toISOString())).toEqual(
+      Array.from({ length: 11 }, (_, i) => new Date(from.getTime() + i * 3_600_000).toISOString())
+    );
+    const w = windows(calls);
+    expect(w[0]!.end - w[0]!.start).toBe(10 * 3_600_000);
+    expect(w[1]!.end - w[1]!.start).toBe(5 * 3_600_000); // the capped window, halved
+    expect(w.length).toBeGreaterThan(2);
+  });
+
+  it('spaces its requests by historyDelayMs, through an injectable sleep', async () => {
+    const waits: number[] = [];
+    const { fetchImpl } = fakeVendor({
+      ...happyRoutes(),
+      [HISTORY]: { status: 200, body: { result: { complete_history: 'Y', location_updates: [] } } },
+    });
+    const p = provider(fetchImpl, undefined, undefined, {
+      historyDelayMs: 1000,
+      sleep: async (ms) => void waits.push(ms),
+    });
+    await p.listHistory(ID5, new Date(TO.getTime() - 7 * 24 * 3_600_000), TO);
+    expect(waits).toHaveLength(2);
+    expect(waits.every((ms) => ms > 0 && ms <= 1000)).toBe(true);
+  });
+
+  it('raises contract on a changed shape, and on an entry for another tracker', async () => {
+    for (const body of [
+      { result: { complete_history: 'Y' } },
+      { result: { location_updates: [{ latitude: 0, longitude: 0, precision: 5 }] } },
+      { result: { location_updates: [{ latitude: 'x', longitude: 0, location_timestamp: 1767222000000 }] } },
+      { result: { location_updates: [{ ...locationHistory.result.location_updates[0], tile_uuid: ID1 }] } },
+    ]) {
+      const { fetchImpl } = fakeVendor({ ...happyRoutes(), [HISTORY]: { status: 200, body } });
+      expect((await failure(provider(fetchImpl).listHistory(ID5, FROM, TO))).kind).toBe('contract');
+    }
+  });
+
+  it('raises unavailable, without logging in again, when the account lacks the feature', async () => {
+    for (const status of [402, 403]) {
+      const { fetchImpl, calls } = fakeVendor({ ...happyRoutes(), [HISTORY]: { status } });
+      const err = await failure(provider(fetchImpl).listHistory(ID5, FROM, TO));
+      expect(err.kind).toBe('unavailable');
+      expect(err.message).toContain('not available to this account');
+      expect(calls.filter((c) => c.path.endsWith('/sessions'))).toHaveLength(1);
+    }
+  });
+
+  it('logs in once more on a rejected session', async () => {
+    const { fetchImpl, calls } = fakeVendor({
+      ...happyRoutes(),
+      [HISTORY]: [{ status: 401 }, { status: 200, body: locationHistory }],
+    });
+    expect(await provider(fetchImpl).listHistory(ID5, FROM, TO)).toHaveLength(3);
+    expect(calls.filter((c) => c.path.endsWith('/sessions'))).toHaveLength(2);
+  });
+
+  it('never puts the tracker id in an error message or its path label', async () => {
+    const cases: Array<[string, FetchLike]> = [
+      ['5xx', fakeVendor({ ...happyRoutes(), [HISTORY]: { status: 503 } }).fetchImpl],
+      ['4xx', fakeVendor({ ...happyRoutes(), [HISTORY]: { status: 404 } }).fetchImpl],
+      ['403', fakeVendor({ ...happyRoutes(), [HISTORY]: { status: 403 } }).fetchImpl],
+      ['not json', async (url, init) =>
+        url.includes('/location/history/') ? new Response('<html>', { status: 200 }) : fakeVendor(happyRoutes()).fetchImpl(url, init)],
+      // A transport error whose message carries the URL, as some runtimes do.
+      ['network', async (url, init) => {
+        if (url.includes('/location/history/')) throw new TypeError(`fetch failed: ${url} (${decodeURIComponent(url)})`);
+        return fakeVendor(happyRoutes()).fetchImpl(url, init);
+      }],
+    ];
+    for (const [what, fetchImpl] of cases) {
+      const err = await failure(provider(fetchImpl).listHistory(ID5, FROM, TO));
+      expect(`${what}: ${err.message}`).not.toContain(ID5);
+      expect(err.message).toContain('tiles/location/history/:id');
+    }
+  });
+
+  it('the path label masks the id on every path, the history id included, and drops the query', () => {
+    expect(pathLabel(`tiles/location/history/${ID5}?aggregation=False&start_ts=1&end_ts=2`)).toBe(
+      'tiles/location/history/:id'
+    );
+    expect(pathLabel(`tiles/location/history/${ID5}`)).not.toContain(ID5);
+    expect(pathLabel(`tiles/${ID1}`)).toBe('tiles/:id');
+    expect(pathLabel(`clients/${ID1}/sessions`)).toBe('clients/:id/sessions');
+    expect(pathLabel('tiles/tile_states')).toBe('tiles/tile_states');
   });
 });
