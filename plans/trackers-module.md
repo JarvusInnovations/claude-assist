@@ -1,12 +1,16 @@
 ---
-status: planned
+status: in-progress
 depends: []
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 286
 ---
 
 # Plan: Trackers module — poll, log and alert on Bluetooth tracker fixes
+
+> **In progress:** steps 1–9 are done and the vendor contract is confirmed; the
+> live-instance check still needs a deployed instance.
 
 ## Scope
 
@@ -34,6 +38,10 @@ and the local Bluetooth presence provider.
    response per call as a test fixture. The API is undocumented, so the fixtures
    are the contract the client is written against. No account data in the
    repo: ids, names, coordinates and tokens in fixtures are replaced.
+   **Done differently.** The client was first written from the open-source
+   `pytile` client (2024.12.0), then run unchanged against a live account on
+   2026-12-06, and it matched. The fixture shape (`tile-detail-live-shape.json`)
+   is recorded from that run; every value in it is invented. See Notes.
 2. **Package skeleton**: `packages/trackers` as a `createPlugin()` plugin, added
    to the workspace, the `.dockerignore` whitelist and the Dockerfile, and
    registered in the host after notify.
@@ -53,16 +61,21 @@ and the local Bluetooth presence provider.
 
 ## Validation
 
-- [ ] `bun test` passes with no live database and no network.
-- [ ] Provider tests: fixtures parse; seconds and milliseconds both normalize;
+- [x] `bun test` passes with no live database and no network.
+- [x] Provider tests: fixtures parse; seconds and milliseconds both normalize;
       a rejected session re-logs in once, then raises `unauthenticated`; a
-      changed shape raises `contract`.
-- [ ] Poller tests: a repeated fix inserts nothing; a new fix inserts one row;
+      changed shape raises `contract`. (Against the fixtures, whose shape the next
+      box confirms.)
+- [x] The fixtures are confirmed against a live account (plan step 1): the
+      client ran unchanged against all four calls, the detail fixture's key
+      set is recorded from that run (values invented), and the provider tests
+      pass against it.
+- [x] Poller tests: a repeated fix inserts nothing; a new fix inserts one row;
       a failed poll writes nothing, evaluates no rule and does not beat.
-- [ ] Rule tests: `stale` opens at the threshold and closes on a new fix;
+- [x] Rule tests: `stale` opens at the threshold and closes on a new fix;
       `left-zone` does not open inside `radius + accuracy`; a transition
       notifies once; a reminder fires after `remindHours` at `notice`.
-- [ ] Unconfigured boot: routes register, nothing is scheduled, one log line.
+- [x] Unconfigured boot: routes register, nothing is scheduled, one log line.
 - [ ] On a live instance: the poll task appears in `GET /api/scheduler/tasks`,
       trackers and fixes appear after one run, the heartbeat is registered, and
       a forced stale threshold produces one notification.
@@ -73,3 +86,57 @@ and the local Bluetooth presence provider.
   poll and a stale heartbeat, never as a false "tracker is quiet".
 - **Noisy staleness.** Thresholds are per tracker and reminders are capped at
   one a day. Tune in the instance file after a week of real data.
+
+## Notes
+
+### Vendor contract: derived from pytile, confirmed live
+
+The client follows `pytile` 2024.12.0 (`pytile/api.py`, `pytile/tile.py`). It
+was run against a live account on 2026-12-06 and matched unchanged: all four
+calls answered 200, auth is the `session` cookie, timestamps are milliseconds,
+no 412 was seen, and `tile_type` values were `TILE` and `PHONE`. The fixture
+shape in `packages/trackers/src/providers/fixtures/tile/` is recorded from
+that run (`tile-detail-live-shape.json` carries the full key set); every value
+is invented: zero UUIDs, `EXAMPLE` names, coordinates near 0,0. Confirmed,
+except where marked:
+
+- Base URL `https://production.tile-api.com/api/v1`; headers `User-Agent`,
+  `tile_api_version: 1.0`, `tile_app_id: ios-tile-production`,
+  `tile_app_version: 2.89.1.4774`, `tile_client_uuid`.
+- `PUT clients/{uuid}` with a form body (`app_id`, `app_version`, `locale`)
+  registers the client; its response body is not read.
+- `POST clients/{uuid}/sessions` with a form body (`email`, `password`) returns
+  `result.session_expiration_timestamp`. The session rides on the cookie the
+  vendor sets (pytile relies on aiohttp's cookie jar; it sends no auth header).
+- "List trackers with state" is two endpoints: `GET tiles/tile_states` gives
+  `result[].tile_id`, then `GET tiles/{id}` per tracker gives
+  `result.{tile_uuid, name, tile_type, last_tile_state}`. A detail answering
+  412 is skipped (pytile notes this for label-type trackers; not seen live).
+- `last_tile_state.{latitude, longitude, h_accuracy, timestamp}` is the fix;
+  pytile reads `timestamp` as milliseconds, and the client also accepts seconds.
+- 401 means rejected credentials (from pytile; not exercised live).
+- A live detail also carries `auth_key`, a per-tracker secret. It is stripped
+  before the payload is stored as `raw`, and no route serves `raw`.
+
+### Where the build goes past or reads into the spec
+
+- A failed detail call (anything but 412) fails the whole listing, so a
+  tracker is never marked missing because one call failed.
+- `left-zone` closes only when the fix itself is inside the radius; a fix
+  between `radius` and `radius + accuracy` neither opens nor closes it.
+- `stale` also closes, with its own wording, when a raised threshold puts the
+  newest fix back under it.
+- A tracker dropped from the rules file (or a zone removed from it) has its
+  open conditions closed silently.
+- An open whose notification failed stays unannounced and is retried on the
+  next successful poll at its original priority.
+- The rules file accepts an optional `defaults.staleHours` (default 24).
+- No `ENABLE_TRACKERS` flag: the spec lists none, so the module always
+  registers (and runs its migration); without vendor credentials it only
+  serves its read routes.
+- The `PgTrackerStore` SQL has no test against a real Postgres in this repo's
+  offline suite; the memory store mirrors its invariants.
+
+## Follow-ups
+
+(populated at closeout)

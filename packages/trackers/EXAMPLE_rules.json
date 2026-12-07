@@ -1,0 +1,8 @@
+{
+  "zones": { "home": { "latitude": 0, "longitude": 0, "radiusMeters": 150 } },
+  "trackers": [
+    { "match": { "name": "EXAMPLE bike" }, "staleHours": 24, "zone": "home" },
+    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72 }
+  ],
+  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150 }
+}

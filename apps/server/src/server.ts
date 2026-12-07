@@ -21,6 +21,7 @@ import ledgerPlugin from '@jarvus/claude-assist-ledger';
 import approvalsPlugin from '@jarvus/claude-assist-approvals';
 import invokerPlugin from '@jarvus/claude-assist-invoker';
 import financePlugin from '@jarvus/claude-assist-finance';
+import trackersPlugin from '@jarvus/claude-assist-trackers';
 import { registerScreenRoutes } from '@jarvus/claude-assist-screen';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -741,6 +742,22 @@ await fastify.register(
     } else {
       api.log.info('Slack urgency module disabled');
     }
+
+    // Trackers module — Bluetooth tracker location log with stale / left-zone
+    // alerts. Registered after notify (alerts go through fastify.notify and the
+    // poll beats fastify.heartbeats). Always registered: with no vendor
+    // credentials it keeps its read routes and schedules nothing.
+    await api.register(trackersPlugin, {
+      migrationsDir: join(__dirname, '../../../packages/trackers/migrations'),
+      disableMigrations: fastify.config.DISABLE_MIGRATIONS,
+      trackersConfig: {
+        tileEmail: fastify.config.TRACKERS_TILE_EMAIL,
+        tilePassword: fastify.config.TRACKERS_TILE_PASSWORD,
+        pollMinutes: fastify.config.TRACKERS_POLL_MINUTES,
+        rulesFile: fastify.config.TRACKERS_RULES_FILE,
+        disableSync: fastify.config.DISABLE_SYNCS || fastify.config.TRACKERS_DISABLE_SYNC,
+      },
+    });
 
     // Briefing module — daily briefing into Tana + join-required meeting alerts.
     // Registered after notify (needs fastify.notify / fastify.heartbeats) and

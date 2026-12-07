@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "revision": 1,
+  "timestamp": "2026-01-01T00:00:00.000+0000",
+  "timestamp_ms": 1767225600000,
+  "result_code": 0,
+  "result": {
+    "tile_uuid": "00000000-0000-4000-8000-000000000003",
+    "name": "EXAMPLE wallet",
+    "tile_type": "TILE",
+    "archetype": "WALLET",
+    "is_dead": false,
+    "visible": true,
+    "firmware_version": "00.00.00.0",
+    "hw_version": "00.00"
+  }
+}

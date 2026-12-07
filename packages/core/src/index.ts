@@ -58,6 +58,7 @@ export {
   type ModelPriceConfig,
   type FinancePluginConfig,
   type FinanceSourceMode,
+  type TrackersPluginConfig,
 } from './plugin.js';
 
 // Tana MCP client (shared by capture's inbox executor + the briefing render)

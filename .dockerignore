@@ -135,3 +135,10 @@
 !packages/finance/src/**
 !packages/finance/migrations/
 !packages/finance/migrations/**
+
+# packages/trackers
+!packages/trackers/package.json
+!packages/trackers/tsconfig.json
+!packages/trackers/src/**
+!packages/trackers/migrations/
+!packages/trackers/migrations/**

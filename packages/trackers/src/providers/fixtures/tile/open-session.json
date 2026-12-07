@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "revision": 1,
+  "timestamp": "2026-01-01T00:00:00.000+0000",
+  "timestamp_ms": 1767225600000,
+  "result_code": 0,
+  "result": {
+    "client_uuid": "00000000-0000-4000-8000-00000000c11e",
+    "user": {
+      "user_uuid": "00000000-0000-4000-8000-0000000000aa"
+    },
+    "session_start_timestamp": 1767225600000,
+    "session_expiration_timestamp": 1769817600000
+  }
+}

@@ -334,6 +334,18 @@ const schema = {
     // (the page is still published). Reuses the shared TANA_MCP_* credentials.
     FINANCE_TANA_WORKSPACE_ID: { type: 'string' },
 
+    // --- Trackers module (Bluetooth tracker location log + alerts) ---
+    // specs/modules/trackers.md. Vendor account: both, or the provider is off
+    // and the module registers its read routes and schedules nothing.
+    TRACKERS_TILE_EMAIL: { type: 'string' },
+    TRACKERS_TILE_PASSWORD: { type: 'string' },
+    TRACKERS_POLL_MINUTES: { type: 'number', minimum: 1, default: 5 },
+    // Path to the instance's rules file (zones, watched trackers). Lives outside
+    // the repo. Unset ⇒ poll and store, raise nothing.
+    TRACKERS_RULES_FILE: { type: 'string' },
+    // Keep the routes, stop the poll.
+    TRACKERS_DISABLE_SYNC: { type: 'boolean', default: false },
+
     // Briefing module (daily briefing + join-required meeting alerts)
     ENABLE_BRIEFING: { type: 'boolean', default: true },
     BRIEFING_DISABLE: { type: 'boolean', default: false },
@@ -660,6 +672,13 @@ declare module 'fastify' {
       FINANCE_ASSIST_LIMIT: number;
       FINANCE_DISABLE_ASSIST: boolean;
       FINANCE_TANA_WORKSPACE_ID?: string;
+
+      // Trackers module
+      TRACKERS_TILE_EMAIL?: string;
+      TRACKERS_TILE_PASSWORD?: string;
+      TRACKERS_POLL_MINUTES: number;
+      TRACKERS_RULES_FILE?: string;
+      TRACKERS_DISABLE_SYNC: boolean;
 
       // Briefing module
       ENABLE_BRIEFING: boolean;

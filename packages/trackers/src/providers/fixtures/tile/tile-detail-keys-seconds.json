@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "revision": 1,
+  "timestamp": "2026-01-01T00:00:00.000+0000",
+  "timestamp_ms": 1767225600000,
+  "result_code": 0,
+  "result": {
+    "tile_uuid": "00000000-0000-4000-8000-000000000002",
+    "name": "EXAMPLE keys",
+    "tile_type": "TILE",
+    "archetype": "KEYS",
+    "is_dead": false,
+    "visible": true,
+    "firmware_version": "00.00.00.0",
+    "hw_version": "00.00",
+    "last_tile_state": {
+      "latitude": -0.0008,
+      "longitude": 0.0015,
+      "h_accuracy": null,
+      "altitude": 0.0,
+      "timestamp": 1767222000,
+      "lost_timestamp": -1,
+      "is_lost": false,
+      "ring_state": "STOPPED",
+      "voip_state": "OFFLINE"
+    }
+  }
+}
