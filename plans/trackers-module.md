@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 depends: []
 specs:
   - specs/modules/trackers.md
@@ -9,8 +9,8 @@ pr: 286
 
 # Plan: Trackers module — poll, log and alert on Bluetooth tracker fixes
 
-> **In progress:** steps 1–9 are done and the vendor contract is confirmed; the
-> live-instance check still needs a deployed instance.
+> **Done:** steps 1–9 are built, the vendor contract is confirmed, and the
+> live-instance check passed on a deployed instance.
 
 ## Scope
 
@@ -76,7 +76,7 @@ and the local Bluetooth presence provider.
       `left-zone` does not open inside `radius + accuracy`; a transition
       notifies once; a reminder fires after `remindHours` at `notice`.
 - [x] Unconfigured boot: routes register, nothing is scheduled, one log line.
-- [ ] On a live instance: the poll task appears in `GET /api/scheduler/tasks`,
+- [x] On a live instance: the poll task appears in `GET /api/scheduler/tasks`,
       trackers and fixes appear after one run, the heartbeat is registered, and
       a forced stale threshold produces one notification.
 
