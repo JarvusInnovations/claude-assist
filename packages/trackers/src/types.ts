@@ -14,6 +14,14 @@ export interface ProviderFix {
   latitude: number;
   longitude: number;
   accuracyMeters: number | null;
+  /** The vendor's id for the device that reported this fix; stored as given, never classified. */
+  reportedBy: string | null;
+  /**
+   * The provider's allowlisted extras. A provider builds this from an explicit
+   * list of keys and drops everything else; the vendor payload never crosses
+   * this seam.
+   */
+  details: Record<string, unknown>;
 }
 
 export interface ProviderTracker {
@@ -22,8 +30,6 @@ export interface ProviderTracker {
   kind: string | null;
   /** null when the vendor returned no state for it. */
   lastFix: ProviderFix | null;
-  /** The vendor payload, stored as received. */
-  raw: unknown;
 }
 
 /** A tracker vendor (or, later, a local presence listener) behind one seam. */
@@ -67,6 +73,7 @@ export interface TrackerRow {
   last_latitude: number | null;
   last_longitude: number | null;
   last_accuracy_meters: number | null;
+  last_reported_by: string | null;
 }
 
 export interface FixRow {
@@ -76,8 +83,9 @@ export interface FixRow {
   latitude: number;
   longitude: number;
   accuracy_meters: number | null;
+  reported_by: string | null;
   observed_at: Date;
-  raw: unknown;
+  details: Record<string, unknown>;
 }
 
 export type RuleName = 'stale' | 'left-zone';

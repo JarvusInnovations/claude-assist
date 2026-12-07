@@ -13,8 +13,10 @@ import { TrackerProviderError } from '../types.js';
 import {
   TILE_APP_ID,
   TileProvider,
+  TILE_STATE_DETAIL_KEYS,
+  TILE_TRACKER_DETAIL_KEYS,
+  mapTile,
   normalizeTimestamp,
-  stripSecrets,
   type ClientIdStore,
   type FetchLike,
 } from './tile.js';
@@ -140,8 +142,10 @@ describe('TileProvider.listTrackers — fixtures', () => {
       lastFix: { latitude: 0.0012, longitude: 0.0021, accuracyMeters: 35 },
     });
     expect(bike!.lastFix!.at.toISOString()).toBe('2025-12-31T23:00:00.000Z');
-    // The detail payload is kept as received, lost/battery-ish fields included.
-    expect((bike!.raw as { last_tile_state: { is_lost: boolean } }).last_tile_state.is_lost).toBe(false);
+    // Only allowlisted keys reach details; is_lost and ring_state are not on the list.
+    expect(bike!.lastFix!.details).toEqual({ altitude: 0, lost_timestamp: -1 });
+    // This fixture's state has no client_uuid: the reporter is unknown, never guessed.
+    expect(bike!.lastFix!.reportedBy).toBeNull();
 
     // Seconds and milliseconds normalize to the same instant.
     expect(keys!.lastFix!.at.toISOString()).toBe('2025-12-31T23:00:00.000Z');
@@ -280,38 +284,108 @@ describe('TileProvider — failures', () => {
 describe('TileProvider — the live detail shape', () => {
   const ID4 = '00000000-0000-4000-8000-000000000004';
 
-  it('maps the full live key set and never keeps auth_key in raw', async () => {
-    expect(detailLive.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
+  async function liveBackpack(body: unknown = detailLive) {
     const { fetchImpl } = fakeVendor({
       ...happyRoutes(),
       'GET tiles/tile_states': { status: 200, body: { ...tileStates, result: [{ tile_id: ID4 }] } },
-      [`GET tiles/${ID4}`]: { status: 200, body: detailLive },
+      [`GET tiles/${ID4}`]: { status: 200, body },
     });
     const [backpack] = await provider(fetchImpl).listTrackers();
+    return backpack!;
+  }
 
+  it('maps the full live key set onto the seam', async () => {
+    const backpack = await liveBackpack();
     expect(backpack).toMatchObject({
       providerTrackerId: ID4,
       name: 'EXAMPLE backpack',
       kind: 'TILE',
       lastFix: { latitude: 0.0004, longitude: -0.0006, accuracyMeters: 25 },
     });
-    expect(backpack!.lastFix!.at.toISOString()).toBe('2025-12-31T23:00:00.000Z');
-
-    const raw = backpack!.raw as Record<string, unknown>;
-    expect('auth_key' in raw).toBe(false);
-    expect(JSON.stringify(raw)).not.toContain('FAKE-AUTH-KEY');
-    // Everything else rides along as received.
-    expect(Object.keys(raw)).toHaveLength(Object.keys(detailLive.result).length - 1);
-    // The fixture itself is untouched (raw is a copy).
-    expect(detailLive.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
+    expect(backpack.lastFix!.at.toISOString()).toBe('2025-12-31T23:00:00.000Z');
+    // The seam carries named fields only: no payload rides along.
+    expect(Object.keys(backpack).sort()).toEqual(['kind', 'lastFix', 'name', 'providerTrackerId']);
+    expect(Object.keys(backpack.lastFix!).sort()).toEqual(
+      ['accuracyMeters', 'at', 'details', 'latitude', 'longitude', 'reportedBy']
+    );
   });
 
-  it('strips auth_key at any depth, inside arrays too', () => {
-    const stripped = stripSecrets({
-      auth_key: 'x',
-      keep: 1,
-      nested: { auth_key: 'y', inner: [{ auth_key: 'z', ok: true }] },
+  it('builds details from exactly the allowlist: flat, battery_status from the tracker', async () => {
+    const details = (await liveBackpack()).lastFix!.details;
+    expect(Object.keys(details).sort()).toEqual(
+      [...TILE_STATE_DETAIL_KEYS, ...TILE_TRACKER_DETAIL_KEYS].sort()
+    );
+    expect(details).toMatchObject({
+      owned: true,
+      connection_state: 'DISCONNECTED',
+      raw_h_accuracy: 25,
+      client_rssi: -70,
+      last_owner_update: 1767222000000,
+      battery_status: 'NONE',
     });
-    expect(stripped).toEqual({ keep: 1, nested: { inner: [{ ok: true }] } });
+  });
+
+  it('drops a secret and a key outside the allowlist, at the top and in the state', async () => {
+    const body = structuredClone(detailLive) as {
+      result: Record<string, unknown> & { last_tile_state: Record<string, unknown> };
+    };
+    body.result.unlisted_vendor_field = 'EXAMPLE-NEW-FIELD';
+    body.result.last_tile_state.unlisted_state_field = 'EXAMPLE-NEW-STATE-FIELD';
+    body.result.last_tile_state.auth_key = 'FAKE-NESTED-AUTH-KEY';
+    expect(body.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
+
+    const fix = (await liveBackpack(body)).lastFix!;
+    const stored = JSON.stringify(fix);
+    for (const leaked of [
+      'auth_key',
+      'FAKE-AUTH-KEY',
+      'FAKE-NESTED-AUTH-KEY',
+      'unlisted_vendor_field',
+      'EXAMPLE-NEW-FIELD',
+      'unlisted_state_field',
+      'owner_user_uuid',
+      'serial_number',
+      'EXAMPLE-SERIAL',
+      'image_url',
+      'thumbnail_image',
+      'example.invalid',
+    ]) {
+      expect(stored).not.toContain(leaked);
+    }
+  });
+
+  it('leaves out an allowlisted key the vendor sent as null or omitted', () => {
+    const body = structuredClone(detailLive) as {
+      result: Record<string, unknown> & { last_tile_state: Record<string, unknown> };
+    };
+    body.result.last_tile_state.connection_state = null;
+    delete body.result.last_tile_state.speed;
+    body.result.battery_status = null;
+    const details = mapTile(body, ID4).lastFix!.details;
+    expect('connection_state' in details).toBe(false);
+    expect('speed' in details).toBe(false);
+    expect('battery_status' in details).toBe(false);
+    expect(details.owned).toBe(true);
+  });
+
+  it('sets reportedBy from the last state\'s client_uuid', async () => {
+    const fix = (await liveBackpack()).lastFix!;
+    expect(fix.reportedBy).toBe(detailLive.result.last_tile_state.client_uuid);
+    // It is a first-class field, not a details key.
+    expect('client_uuid' in fix.details).toBe(false);
+  });
+
+  it('sets reportedBy to null when the vendor omits client_uuid or sends no usable value', () => {
+    for (const value of [undefined, null, '', 42]) {
+      const body = structuredClone(detailLive) as { result: { last_tile_state: Record<string, unknown> } };
+      if (value === undefined) delete body.result.last_tile_state.client_uuid;
+      else body.result.last_tile_state.client_uuid = value;
+      expect(mapTile(body, ID4).lastFix!.reportedBy).toBeNull();
+    }
+  });
+
+  it('leaves the vendor payload it was given untouched', async () => {
+    await liveBackpack();
+    expect(detailLive.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
   });
 });

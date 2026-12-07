@@ -55,10 +55,22 @@ interface ProviderTracker {
     latitude: number
     longitude: number
     accuracyMeters: number | null
+    reportedBy: string | null   // the vendor's id for the device that reported this fix
+    details: Record<string, unknown>   // the provider's allowlisted extras, see below
   } | null              // null when the vendor returned no state for it
-  raw: unknown          // the vendor payload, stored as received
 }
 ```
+
+**A provider hands over named fields, never the vendor payload.** The payload
+carries things the log has no use for and should not hold: per-tracker secrets,
+account ids, serial numbers, image links. So each provider builds `details` from
+an explicit allowlist of keys, and a key the allowlist does not name is dropped.
+A new vendor field is stored only after someone adds it to the list. Nothing
+downstream of the provider ever sees the whole payload.
+
+`reportedBy` is first class because it answers a question the log exists for:
+whether a fix came from the owner's own phone or from a stranger's phone passing
+by. The module stores the id as the vendor gives it and does not classify it.
 
 A provider throws one of three typed errors, and the poller treats them
 differently: `unauthenticated` (credentials rejected), `unavailable` (network,
@@ -85,8 +97,17 @@ email and password, and the tracker list with last state.
 - Timestamps are normalized on the way in: the vendor has mixed epoch seconds
   and milliseconds, so a value below 1e12 is read as seconds. Times are stored
   in UTC.
-- The vendor's `lost` and battery fields are stored in `raw` and **never used in
-  a rule**: `lost` reads true whenever the vendor omits state, and battery
+- `reportedBy` is the last state's `client_uuid`.
+- The `details` allowlist, all from the last state: `owned`, `connection_state`,
+  `lost_timestamp`, `battery_level`, `altitude`, `v_accuracy`, `raw_h_accuracy`,
+  `speed`, `speed_accuracy`, `course`, `course_accuracy`, `advertised_rssi`,
+  `client_rssi`, `discovery_timestamp`, `connection_event_timestamp` and
+  `last_owner_update`, plus the tracker's own `battery_status`. Keys are flat,
+  under the vendor's names, and a listed key the vendor omits or sends as null
+  is left out. Everything else in the payload is dropped, including `auth_key`,
+  `owner_user_uuid`, `serial_number` and the image links.
+- The vendor's `lost` and battery fields are stored in `details` and **never used
+  in a rule**: `lost` reads true whenever the vendor omits state, and battery
   values have been wrong for years.
 
 ## The poll
@@ -149,7 +170,7 @@ Schema `trackers`.
 | Table | Holds |
 | --- | --- |
 | `trackers.trackers` | one row per `(provider, provider_tracker_id)`: name, kind, `first_seen_at`, `last_polled_at`, `missing_since`, the newest fix denormalized for cheap reads |
-| `trackers.fixes` | one row per distinct fix: `tracker_id`, `fix_at`, `latitude`, `longitude`, `accuracy_meters`, `observed_at` (when we first saw it), `raw JSONB`; unique on `(tracker_id, fix_at)` |
+| `trackers.fixes` | one row per distinct fix: `tracker_id`, `fix_at`, `latitude`, `longitude`, `accuracy_meters`, `reported_by`, `observed_at` (when we first saw it), `details JSONB` (the provider's allowlisted extras); unique on `(tracker_id, fix_at)` |
 | `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, and the fix that opened it |
 | `trackers.provider_state` | one row per provider: the stable client id |
 
@@ -197,7 +218,7 @@ Read-only, for the agent and the admin UI.
 
 - `GET /trackers`: every tracker with its newest fix, its age, and its open
   conditions.
-- `GET /trackers/:id/fixes?since=&until=&limit=`: the log, newest first.
+- `GET /trackers/:id/fixes?since=&until=&limit=`: the log, newest first, each fix with its `reported_by` and `details`.
 - `GET /trackers/conditions?open=true`: open and recent conditions.
 
 ## Out of scope

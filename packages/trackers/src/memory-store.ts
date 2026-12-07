@@ -54,6 +54,7 @@ export class MemoryTrackerStore implements TrackerStore {
       last_latitude: null,
       last_longitude: null,
       last_accuracy_meters: null,
+      last_reported_by: null,
     };
     this.trackers.push(row);
     return { ...row };
@@ -62,7 +63,6 @@ export class MemoryTrackerStore implements TrackerStore {
   async insertFix(
     trackerId: string,
     fix: ProviderFix,
-    raw: unknown,
     observedAt: Date
   ): Promise<FixRow | null> {
     if (this.fixes.some((f) => f.tracker_id === trackerId && f.fix_at.getTime() === fix.at.getTime())) {
@@ -75,8 +75,9 @@ export class MemoryTrackerStore implements TrackerStore {
       latitude: fix.latitude,
       longitude: fix.longitude,
       accuracy_meters: fix.accuracyMeters,
+      reported_by: fix.reportedBy,
       observed_at: observedAt,
-      raw: raw ?? {},
+      details: { ...fix.details },
     };
     this.fixes.push(row);
     const tracker = this.trackers.find((t) => t.id === trackerId);
@@ -86,8 +87,9 @@ export class MemoryTrackerStore implements TrackerStore {
       tracker.last_latitude = row.latitude;
       tracker.last_longitude = row.longitude;
       tracker.last_accuracy_meters = row.accuracy_meters;
+      tracker.last_reported_by = row.reported_by;
     }
-    return { ...row };
+    return { ...row, details: { ...row.details } };
   }
 
   async markMissing(provider: string, seenIds: string[], at: Date): Promise<number> {
@@ -122,7 +124,7 @@ export class MemoryTrackerStore implements TrackerStore {
       )
       .sort((a, b) => b.fix_at.getTime() - a.fix_at.getTime())
       .slice(0, query.limit)
-      .map((f) => ({ ...f }));
+      .map((f) => ({ ...f, details: { ...f.details } }));
   }
 
   async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {

@@ -95,7 +95,7 @@ export class TrackerPoller {
         );
         trackers++;
         if (t.lastFix) {
-          const inserted = await this.store.insertFix(row.id, t.lastFix, t.raw, now);
+          const inserted = await this.store.insertFix(row.id, t.lastFix, now);
           if (inserted) newFixes++;
         }
       }

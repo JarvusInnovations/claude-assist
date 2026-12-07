@@ -45,7 +45,7 @@ export interface TrackerStore extends ClientIdStore {
    * Returns the new row, or null when the fix was already stored. A new fix
    * newer than the tracker's newest becomes its denormalized newest fix.
    */
-  insertFix(trackerId: string, fix: ProviderFix, raw: unknown, observedAt: Date): Promise<FixRow | null>;
+  insertFix(trackerId: string, fix: ProviderFix, observedAt: Date): Promise<FixRow | null>;
 
   /** Mark every tracker of `provider` not in `seenIds` as missing (if not already). */
   markMissing(provider: string, seenIds: string[], at: Date): Promise<number>;
@@ -68,14 +68,21 @@ export interface TrackerStore extends ClientIdStore {
   listConditions(query: ConditionQuery): Promise<ConditionRow[]>;
 }
 
-/** postgres.js may hand JSONB back as a string. */
-function parseJsonField(value: unknown): unknown {
-  if (typeof value !== 'string') return value ?? null;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return null;
+/** postgres.js may hand JSONB back as a string; `details` is always an object. */
+function parseDetails(value: unknown): Record<string, unknown> {
+  let v = value;
+  if (typeof v === 'string') {
+    try {
+      v = JSON.parse(v) as unknown;
+    } catch {
+      return {};
+    }
   }
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function toFixRow(row: FixRow): FixRow {
+  return { ...row, details: parseDetails(row.details) };
 }
 
 export class PgTrackerStore implements TrackerStore {
@@ -113,7 +120,6 @@ export class PgTrackerStore implements TrackerStore {
   async insertFix(
     trackerId: string,
     fix: ProviderFix,
-    raw: unknown,
     observedAt: Date
   ): Promise<FixRow | null> {
     return this.sql.begin(async (rawTx) => {
@@ -122,9 +128,10 @@ export class PgTrackerStore implements TrackerStore {
       const tx = rawTx as unknown as postgres.Sql;
       const [row] = await tx<FixRow[]>`
         INSERT INTO trackers.fixes
-          (tracker_id, fix_at, latitude, longitude, accuracy_meters, observed_at, raw)
+          (tracker_id, fix_at, latitude, longitude, accuracy_meters, reported_by, observed_at, details)
         VALUES (${trackerId}, ${fix.at}, ${fix.latitude}, ${fix.longitude},
-                ${fix.accuracyMeters}, ${observedAt}, ${tx.json((raw ?? {}) as postgres.JSONValue)})
+                ${fix.accuracyMeters}, ${fix.reportedBy}, ${observedAt},
+                ${tx.json(fix.details as postgres.JSONValue)})
         ON CONFLICT (tracker_id, fix_at) DO NOTHING
         RETURNING *
       `;
@@ -135,11 +142,12 @@ export class PgTrackerStore implements TrackerStore {
           last_fix_at = ${row.fix_at},
           last_latitude = ${row.latitude},
           last_longitude = ${row.longitude},
-          last_accuracy_meters = ${row.accuracy_meters}
+          last_accuracy_meters = ${row.accuracy_meters},
+          last_reported_by = ${row.reported_by}
         WHERE id = ${trackerId}
           AND (last_fix_at IS NULL OR last_fix_at < ${row.fix_at})
       `;
-      return row;
+      return toFixRow(row);
     }) as Promise<FixRow | null>;
   }
 
@@ -175,7 +183,7 @@ export class PgTrackerStore implements TrackerStore {
       ORDER BY fix_at DESC
       LIMIT ${query.limit}
     `;
-    return rows.map((row) => ({ ...row, raw: parseJsonField(row.raw) }));
+    return rows.map(toFixRow);
   }
 
   async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {

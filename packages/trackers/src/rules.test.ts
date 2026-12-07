@@ -61,7 +61,7 @@ async function setup(name = 'EXAMPLE bike') {
     T0
   );
   const fix = async (hours: number, latitude = 0, accuracyMeters: number | null = 20) =>
-    store.insertFix(tracker.id, { at: at(hours), latitude, longitude: 0, accuracyMeters }, {}, at(hours));
+    store.insertFix(tracker.id, { at: at(hours), latitude, longitude: 0, accuracyMeters, reportedBy: null, details: {} }, at(hours));
   const run = async (hours: number, r = rules()) => engine.evaluate(await store.listTrackers(), r, at(hours));
   return { store, sink, tracker, fix, run };
 }
@@ -239,7 +239,7 @@ describe('delivery', () => {
     const t = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: null }, T0);
     await engine.evaluate(await store.listTrackers(), rules(), at(24));
     expect(store.conditions).toHaveLength(1);
-    await store.insertFix(t.id, { at: at(25), latitude: 0, longitude: 0, accuracyMeters: 10 }, {}, at(25));
+    await store.insertFix(t.id, { at: at(25), latitude: 0, longitude: 0, accuracyMeters: 10, reportedBy: null, details: {} }, at(25));
     await engine.evaluate(await store.listTrackers(), rules(), at(25));
     expect(store.conditions[0]!.closed_at).toEqual(at(25));
   });
@@ -257,7 +257,7 @@ describe('delivery', () => {
     const tracker = {
       id: 'x', provider: 'tile', provider_tracker_id: 'fake', name: 'EXAMPLE bike', kind: null,
       first_seen_at: T0, last_polled_at: T0, missing_since: null, last_fix_id: 'f',
-      last_fix_at: T0, last_latitude: 0, last_longitude: 0, last_accuracy_meters: null,
+      last_fix_at: T0, last_latitude: 0, last_longitude: 0, last_accuracy_meters: null, last_reported_by: null,
     };
     for (const transition of ['open', 'remind', 'close'] as const) {
       for (const rule of ['stale', 'left-zone'] as const) {
