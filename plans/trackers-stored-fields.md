@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-module]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 287
 ---
 
 # Plan: Trackers store named fields and the reporter id, not the vendor payload
@@ -36,13 +37,13 @@ log keeps the id; what it maps to is learned from real data first.
 
 ## Validation
 
-- [ ] `bun test` passes with no live database and no network.
-- [ ] A provider test feeds a payload with a key outside the allowlist and a
+- [x] `bun test` passes with no live database and no network.
+- [x] A provider test feeds a payload with a key outside the allowlist and a
       secret, and asserts neither reaches `details`.
-- [ ] A provider test asserts `reportedBy` is the last state's `client_uuid`,
+- [x] A provider test asserts `reportedBy` is the last state's `client_uuid`,
       and `null` when the vendor omits it.
-- [ ] The migration runs against a database that already has fixes: afterwards
+- [x] The migration runs against a database that already has fixes: afterwards
       no row holds a key outside the allowlist and `reported_by` is filled
       where the old payload had the id.
-- [ ] The fixes route returns `reported_by` and `details`, and no test or
+- [x] The fixes route returns `reported_by` and `details`, and no test or
       route can reach a field named `raw`.
