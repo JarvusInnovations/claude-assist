@@ -134,6 +134,11 @@ maybeDescribe('migration 003 on a database that already holds fixes', () => {
 
     expect((await store.newestFixFrom(bag, ['fake-reporter-phone']))!.fix_at).toEqual(at(1));
     expect(await store.newestFixFrom(bag, [])).toBeNull();
+    const own = ['fake-reporter-phone', 'fake-reporter-tablet'];
+    expect((await store.newestFixesFrom(phone, own, 5)).map((f) => f.fix_at)).toEqual([at(2), at(1)]);
+    expect((await store.newestFixesFrom(phone, own, 1)).map((f) => f.fix_at)).toEqual([at(2)]);
+    expect((await store.newestFixesFrom(bag, own, 5)).map((f) => f.fix_at)).toEqual([at(1)]);
+    expect(await store.newestFixesFrom(bag, [], 5)).toEqual([]);
     expect((await store.oldestPolledFix(bag))!.fix_at.getUTCFullYear()).toBe(2025);
     const newest = (await store.listFixes(bag, { limit: 1 }))[0]!;
     expect((await store.getFix(newest.id))!.id).toBe(newest.id);
