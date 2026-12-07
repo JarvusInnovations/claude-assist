@@ -754,6 +754,7 @@ await fastify.register(
         tileEmail: fastify.config.TRACKERS_TILE_EMAIL,
         tilePassword: fastify.config.TRACKERS_TILE_PASSWORD,
         pollMinutes: fastify.config.TRACKERS_POLL_MINUTES,
+        historyHours: fastify.config.TRACKERS_HISTORY_HOURS,
         rulesFile: fastify.config.TRACKERS_RULES_FILE,
         disableSync: fastify.config.DISABLE_SYNCS || fastify.config.TRACKERS_DISABLE_SYNC,
         mapTileUrl: fastify.config.TRACKERS_MAP_TILE_URL,

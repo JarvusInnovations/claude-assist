@@ -64,11 +64,14 @@ maybeDescribe('migration 003 on a database that already holds fixes', () => {
         FROM generate_series(1, ${BULK_FIXES}) AS g
     `;
 
+    await copyFile(join(MIGRATIONS, '003-trackers-own-reporters.sql'), join(before003, '003-trackers-own-reporters.sql'));
     const started = performance.now();
-    expect(await runMigrations(sql, { migrationsDir: MIGRATIONS, schema: 'trackers' })).toEqual([
+    expect(await runMigrations(sql, { migrationsDir: before003, schema: 'trackers' })).toEqual([
       '003-trackers-own-reporters.sql',
     ]);
     migrationMs = performance.now() - started;
+    // The store is written against the latest schema.
+    await runMigrations(sql, { migrationsDir: MIGRATIONS, schema: 'trackers' });
   }, 120_000);
 
   afterAll(async () => {
@@ -131,7 +134,7 @@ maybeDescribe('migration 003 on a database that already holds fixes', () => {
 
     expect((await store.newestFixFrom(bag, ['fake-reporter-phone']))!.fix_at).toEqual(at(1));
     expect(await store.newestFixFrom(bag, [])).toBeNull();
-    expect((await store.oldestFix(bag))!.fix_at.getUTCFullYear()).toBe(2025);
+    expect((await store.oldestPolledFix(bag))!.fix_at.getUTCFullYear()).toBe(2025);
     const newest = (await store.listFixes(bag, { limit: 1 }))[0]!;
     expect((await store.getFix(newest.id))!.id).toBe(newest.id);
 

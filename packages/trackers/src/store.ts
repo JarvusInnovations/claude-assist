@@ -43,11 +43,26 @@ export interface TrackerStore extends ClientIdStore {
   upsertTracker(input: UpsertTrackerInput, polledAt: Date): Promise<TrackerRow>;
 
   /**
-   * Insert a fix unless one with the same fix time exists for the tracker.
-   * Returns the new row, or null when the fix was already stored. A new fix
-   * newer than the tracker's newest becomes its denormalized newest fix.
+   * Insert a polled fix unless one with the same fix time exists for the
+   * tracker. Returns the new row, or null when the fix was already stored. A
+   * new fix newer than the tracker's newest becomes its denormalized newest
+   * fix.
+   *
+   * The one exception to "already stored": a fix history brought in first is
+   * replaced by the poll's report of it (same row id, `source: poll`), because
+   * the poll's carries the reporter. The row is returned as if new.
    */
   insertFix(trackerId: string, fix: ProviderFix, observedAt: Date): Promise<FixRow | null>;
+
+  /**
+   * Store what one history run fetched for one tracker, and move its cursor
+   * to `syncedThrough`, in one transaction. Each fix is inserted with
+   * `source: history`, no reporter and empty details, only when its time is
+   * new for the tracker; a stored fix is left as it is. A history fix newer
+   * than the tracker's newest becomes the denormalized newest; an older one
+   * does not. Returns how many fixes were new.
+   */
+  recordHistory(trackerId: string, fixes: ProviderFix[], syncedThrough: Date, observedAt: Date): Promise<number>;
 
   /** Mark every tracker of `provider` not in `seenIds` as missing (if not already). */
   markMissing(provider: string, seenIds: string[], at: Date): Promise<number>;
@@ -56,8 +71,11 @@ export interface TrackerStore extends ClientIdStore {
   getTracker(id: string): Promise<TrackerRow | null>;
   listFixes(trackerId: string, query: FixQuery): Promise<FixRow[]>;
   getFix(id: string): Promise<FixRow | null>;
-  /** The tracker's oldest stored fix. */
-  oldestFix(trackerId: string): Promise<FixRow | null>;
+  /**
+   * The tracker's oldest fix stored by the poll: the stranger-ping anchor when
+   * no own fix is on record. A history fix is never an anchor.
+   */
+  oldestPolledFix(trackerId: string): Promise<FixRow | null>;
   /** The tracker's newest fix reported by one of `reporterIds`; null when none is given or none matches. */
   newestFixFrom(trackerId: string, reporterIds: string[]): Promise<FixRow | null>;
 
@@ -102,6 +120,22 @@ function toFixRow(row: FixRow): FixRow {
   return { ...row, details: parseDetails(row.details) };
 }
 
+/** History rows per INSERT. */
+const HISTORY_CHUNK = 1000;
+
+/** One fix per time, the first given kept. */
+export function distinctByTime(fixes: ProviderFix[]): ProviderFix[] {
+  const seen = new Set<number>();
+  const out: ProviderFix[] = [];
+  for (const f of fixes) {
+    const t = f.at.getTime();
+    if (seen.has(t)) continue;
+    seen.add(t);
+    out.push(f);
+  }
+  return out;
+}
+
 export class PgTrackerStore implements TrackerStore {
   constructor(private sql: postgres.Sql) {}
 
@@ -144,13 +178,22 @@ export class PgTrackerStore implements TrackerStore {
       // postgres.js's TransactionSql type drops the tagged-template call
       // signature even though it is present at runtime (same cast as siblings).
       const tx = rawTx as unknown as postgres.Sql;
+      // A conflicting poll row is left alone; a conflicting history row is
+      // replaced by the poll's report, which has the reporter.
       const [row] = await tx<FixRow[]>`
         INSERT INTO trackers.fixes
-          (tracker_id, fix_at, latitude, longitude, accuracy_meters, reported_by, observed_at, details)
+          (tracker_id, fix_at, latitude, longitude, accuracy_meters, reported_by, source, observed_at, details)
         VALUES (${trackerId}, ${fix.at}, ${fix.latitude}, ${fix.longitude},
-                ${fix.accuracyMeters}, ${fix.reportedBy}, ${observedAt},
+                ${fix.accuracyMeters}, ${fix.reportedBy}, 'poll', ${observedAt},
                 ${tx.json(fix.details as postgres.JSONValue)})
-        ON CONFLICT (tracker_id, fix_at) DO NOTHING
+        ON CONFLICT (tracker_id, fix_at) DO UPDATE SET
+          latitude = EXCLUDED.latitude,
+          longitude = EXCLUDED.longitude,
+          accuracy_meters = EXCLUDED.accuracy_meters,
+          reported_by = EXCLUDED.reported_by,
+          source = 'poll',
+          details = EXCLUDED.details
+        WHERE trackers.fixes.source = 'history'
         RETURNING *
       `;
       if (!row) return null;
@@ -163,10 +206,60 @@ export class PgTrackerStore implements TrackerStore {
           last_accuracy_meters = ${row.accuracy_meters},
           last_reported_by = ${row.reported_by}
         WHERE id = ${trackerId}
-          AND (last_fix_at IS NULL OR last_fix_at < ${row.fix_at})
+          AND (last_fix_at IS NULL OR last_fix_at < ${row.fix_at} OR last_fix_id = ${row.id})
       `;
       return toFixRow(row);
     }) as Promise<FixRow | null>;
+  }
+
+  async recordHistory(
+    trackerId: string,
+    fixes: ProviderFix[],
+    syncedThrough: Date,
+    observedAt: Date
+  ): Promise<number> {
+    const distinct = distinctByTime(fixes);
+    return this.sql.begin(async (rawTx) => {
+      const tx = rawTx as unknown as postgres.Sql;
+      let inserted = 0;
+      let newest: FixRow | null = null;
+      for (let i = 0; i < distinct.length; i += HISTORY_CHUNK) {
+        const chunk = distinct.slice(i, i + HISTORY_CHUNK);
+        const rows = await tx<FixRow[]>`
+          INSERT INTO trackers.fixes
+            (tracker_id, fix_at, latitude, longitude, accuracy_meters, reported_by, source, observed_at, details)
+          SELECT ${trackerId}, u.fix_at, u.latitude, u.longitude, u.accuracy_meters,
+                 NULL, 'history', ${observedAt}, '{}'::jsonb
+            FROM unnest(
+                   ${chunk.map((f) => f.at.toISOString())}::timestamptz[],
+                   ${chunk.map((f) => f.latitude)}::float8[],
+                   ${chunk.map((f) => f.longitude)}::float8[],
+                   ${chunk.map((f) => f.accuracyMeters)}::float8[]
+                 ) AS u(fix_at, latitude, longitude, accuracy_meters)
+          ON CONFLICT (tracker_id, fix_at) DO NOTHING
+          RETURNING *
+        `;
+        inserted += rows.length;
+        for (const row of rows) {
+          if (!newest || row.fix_at > newest.fix_at) newest = row;
+        }
+      }
+      if (newest) {
+        await tx`
+          UPDATE trackers.trackers SET
+            last_fix_id = ${newest.id},
+            last_fix_at = ${newest.fix_at},
+            last_latitude = ${newest.latitude},
+            last_longitude = ${newest.longitude},
+            last_accuracy_meters = ${newest.accuracy_meters},
+            last_reported_by = NULL
+          WHERE id = ${trackerId}
+            AND (last_fix_at IS NULL OR last_fix_at < ${newest.fix_at})
+        `;
+      }
+      await tx`UPDATE trackers.trackers SET history_synced_through = ${syncedThrough} WHERE id = ${trackerId}`;
+      return inserted;
+    }) as Promise<number>;
   }
 
   async markMissing(provider: string, seenIds: string[], at: Date): Promise<number> {
@@ -209,9 +302,11 @@ export class PgTrackerStore implements TrackerStore {
     return row ? toFixRow(row) : null;
   }
 
-  async oldestFix(trackerId: string): Promise<FixRow | null> {
+  async oldestPolledFix(trackerId: string): Promise<FixRow | null> {
     const [row] = await this.sql<FixRow[]>`
-      SELECT * FROM trackers.fixes WHERE tracker_id = ${trackerId} ORDER BY fix_at ASC LIMIT 1
+      SELECT * FROM trackers.fixes
+      WHERE tracker_id = ${trackerId} AND source = 'poll'
+      ORDER BY fix_at ASC LIMIT 1
     `;
     return row ? toFixRow(row) : null;
   }

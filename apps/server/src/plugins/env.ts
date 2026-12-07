@@ -340,6 +340,8 @@ const schema = {
     TRACKERS_TILE_EMAIL: { type: 'string' },
     TRACKERS_TILE_PASSWORD: { type: 'string' },
     TRACKERS_POLL_MINUTES: { type: 'number', minimum: 1, default: 5 },
+    // How often to fill gaps in the log from the vendor's history (hours); 0 is off.
+    TRACKERS_HISTORY_HOURS: { type: 'number', minimum: 0, default: 6 },
     // Path to the instance's rules file (zones, watched trackers). Lives outside
     // the repo. Unset ⇒ poll and store, raise nothing.
     TRACKERS_RULES_FILE: { type: 'string' },
@@ -681,6 +683,7 @@ declare module 'fastify' {
       TRACKERS_TILE_EMAIL?: string;
       TRACKERS_TILE_PASSWORD?: string;
       TRACKERS_POLL_MINUTES: number;
+      TRACKERS_HISTORY_HOURS: number;
       TRACKERS_RULES_FILE?: string;
       TRACKERS_DISABLE_SYNC: boolean;
       TRACKERS_MAP_TILE_URL?: string;

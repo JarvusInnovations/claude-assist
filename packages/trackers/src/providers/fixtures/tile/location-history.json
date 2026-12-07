@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "revision": 1,
+  "timestamp": "2026-01-01T00:00:00.000+0000",
+  "timestamp_ms": 1767225600000,
+  "result_code": 0,
+  "result": {
+    "complete_history": "Y",
+    "location_updates": [
+      {
+        "latitude": 0.0003,
+        "longitude": -0.0002,
+        "location_timestamp": 1767222000000,
+        "precision": 12.5,
+        "raw_precision": 9.1,
+        "tile_uuid": "00000000-0000-4000-8000-000000000005"
+      },
+      {
+        "latitude": 0.0001,
+        "longitude": 0.0001,
+        "location_timestamp": 1767214800000,
+        "precision": 40,
+        "raw_precision": 31.2,
+        "tile_uuid": "00000000-0000-4000-8000-000000000005"
+      },
+      {
+        "latitude": 0.0002,
+        "longitude": 0.0004,
+        "location_timestamp": 1767218400000,
+        "precision": 65,
+        "raw_precision": 50,
+        "tile_uuid": "00000000-0000-4000-8000-000000000005"
+      },
+      {
+        "latitude": 0.00021,
+        "longitude": 0.00041,
+        "location_timestamp": 1767218400000,
+        "precision": 20,
+        "raw_precision": 15,
+        "tile_uuid": "00000000-0000-4000-8000-000000000005"
+      },
+      {
+        "latitude": 0.0003,
+        "longitude": -0.0002,
+        "location_timestamp": 1767222000000,
+        "precision": 12.5,
+        "raw_precision": 9.1,
+        "tile_uuid": "00000000-0000-4000-8000-000000000005"
+      }
+    ]
+  }
+}

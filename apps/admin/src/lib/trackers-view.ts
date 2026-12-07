@@ -132,10 +132,13 @@ export const ROLE_LABEL: Record<FixRole, string> = {
   cut: "outside the episode",
 };
 
-/** Hover / tap text for a fix: its time, accuracy and class. */
+/** Hover / tap text for a fix: its time, accuracy and class, and whether it came from vendor history. */
 export function fixLabel(fix: TrackerFix, role: FixRole): string {
   const accuracy = fix.accuracy_meters == null ? "accuracy unknown" : `±${Math.round(fix.accuracy_meters)} m`;
-  return `${new Date(fix.fix_at).toLocaleString()} · ${accuracy} · ${REPORTER_LABEL[fix.reporter_class]} · ${ROLE_LABEL[role]}`;
+  const parts = [new Date(fix.fix_at).toLocaleString(), accuracy, REPORTER_LABEL[fix.reporter_class]];
+  if (fix.source === "history") parts.push("from vendor history");
+  parts.push(ROLE_LABEL[role]);
+  return parts.join(" · ");
 }
 
 export const BASIS_LABEL: Record<TrackerEstimate["basis"], string> = {

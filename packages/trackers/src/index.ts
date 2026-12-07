@@ -27,6 +27,7 @@ import {
   type TrackersPluginConfig,
 } from '@jarvus/claude-assist-core';
 import { ConditionEngine, type AlertSink } from './conditions.js';
+import { TrackerHistory } from './history.js';
 import { TrackerPoller } from './poller.js';
 import { TileProvider } from './providers/tile.js';
 import { RulesFile } from './rules-file.js';
@@ -46,7 +47,11 @@ declare module 'fastify' {
 /** The scheduler task and the heartbeat share this name. */
 export const TRACKERS_POLL = 'trackers:poll';
 
+/** The history task and its own heartbeat share this name. */
+export const TRACKERS_HISTORY = 'trackers:history';
+
 const DEFAULT_POLL_MINUTES = 5;
+const DEFAULT_HISTORY_HOURS = 6;
 
 /** A cron for "every N minutes". Sub-hour values divide the hour; longer ones round to whole hours. */
 export function pollCron(minutes: number): string {
@@ -59,6 +64,11 @@ export function pollCron(minutes: number): string {
 /** Six poll intervals, at least 30 minutes. */
 export function heartbeatThreshold(minutes: number): string {
   return `${Math.max(30, 6 * Math.max(1, Math.round(minutes)))} minutes`;
+}
+
+/** Four history intervals: one failed run is not news, a day of them is. */
+export function historyHeartbeatThreshold(hours: number): string {
+  return `${4 * Math.max(1, Math.round(hours))} hours`;
 }
 
 export default createPlugin('trackers', async (fastify: FastifyInstance, options: PluginOptions) => {
@@ -120,7 +130,9 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
   if (rules) {
     await rules.current();
   } else {
-    fastify.log.info('Trackers: TRACKERS_RULES_FILE unset; polling and storing, raising nothing');
+    fastify.log.info(
+      'Trackers: TRACKERS_RULES_FILE unset; polling and storing, raising nothing, no vendor history (nothing is watched)'
+    );
   }
 
   const minutes = config.pollMinutes ?? DEFAULT_POLL_MINUTES;
@@ -158,17 +170,65 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
     },
   });
 
+  // Filling gaps from vendor history: its own task and its own heartbeat,
+  // watched trackers only, so nothing to do without a rules file.
+  const historyHours = config.historyHours ?? DEFAULT_HISTORY_HOURS;
+  const historyThreshold = historyHeartbeatThreshold(historyHours);
+  const history = new TrackerHistory(
+    providers,
+    store,
+    rules,
+    async () => {
+      await fastify.heartbeats?.beat(TRACKERS_HISTORY, { threshold: historyThreshold });
+    },
+    fastify.log
+  );
+  const historyOn = historyHours > 0 && rules !== null && history.available;
+  if (historyOn) {
+    await fastify.heartbeats?.register({ name: TRACKERS_HISTORY, threshold: historyThreshold });
+    fastify.scheduler.register({
+      name: TRACKERS_HISTORY,
+      schedule: pollCron(historyHours * 60),
+      runOnStartup: true,
+      handler: async () => {
+        const result = await history.runOnce();
+        if (result && (result.newFixes > 0 || result.failed.length > 0)) {
+          fastify.log.info(
+            { asked: result.asked, synced: result.synced, newFixes: result.newFixes, failed: result.failed.length },
+            'Trackers: history run complete'
+          );
+        }
+      },
+    });
+  }
+
   fastify.log.info(
-    { providers: providers.map((p) => p.id), pollMinutes: minutes, rules: Boolean(rules), alerts: Boolean(sink) },
+    {
+      providers: providers.map((p) => p.id),
+      pollMinutes: minutes,
+      historyHours: historyOn ? historyHours : 0,
+      rules: Boolean(rules),
+      alerts: Boolean(sink),
+    },
     'Trackers module loaded'
   );
 });
 
 export * from './types.js';
-export { TileProvider, normalizeTimestamp, TILE_PROVIDER_ID, TILE_REPORTER_KIND, type ClientIdStore, type FetchLike } from './providers/tile.js';
+export {
+  TileProvider,
+  normalizeTimestamp,
+  TILE_PROVIDER_ID,
+  TILE_REPORTER_KIND,
+  TILE_HISTORY_CAP,
+  TILE_HISTORY_WINDOW_MS,
+  type ClientIdStore,
+  type FetchLike,
+} from './providers/tile.js';
 export { PgTrackerStore, type TrackerStore } from './store.js';
 export { MemoryTrackerStore } from './memory-store.js';
 export { TrackerPoller, type PollResult } from './poller.js';
+export { TrackerHistory, HISTORY_BACKFILL_MS, HISTORY_OVERLAP_MS, type HistoryResult, type HistoryFailure } from './history.js';
 export { ConditionEngine, RULE_PRIORITY, type AlertSink, type EvaluationSummary } from './conditions.js';
 export { RulesFile, RulesFileError, parseRules, type RulesSource } from './rules-file.js';
 export { haversineMeters, zoneVerdict, isStale, matchRule } from './rules.js';

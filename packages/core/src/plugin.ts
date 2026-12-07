@@ -118,6 +118,11 @@ export interface TrackersPluginConfig {
   tilePassword?: string;
   /** Poll interval in minutes (TRACKERS_POLL_MINUTES, default 5). */
   pollMinutes?: number;
+  /**
+   * How often, in hours, to fill gaps in the log from the vendor's history
+   * (TRACKERS_HISTORY_HOURS, default 6). 0 turns it off.
+   */
+  historyHours?: number;
   /** Path to the instance's rules file (TRACKERS_RULES_FILE). Unset ⇒ poll and store, raise nothing. */
   rulesFile?: string;
   /**

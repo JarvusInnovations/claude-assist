@@ -14,8 +14,9 @@
  *     conditions closed silently: nothing happened to the tracker.
  *   - `stranger-ping` (the "it is somewhere I did not leave it" alarm) opens
  *     when the newest fix is an OTHER fix farther than `jitterMeters` from the
- *     anchor (the newest own fix, else the oldest stored fix) and closes on an
- *     own fix. While open, an other fix farther than `jitterMeters` from the fix
+ *     anchor (the newest own fix, else the oldest polled fix) and closes on an
+ *     own fix. A history fix has no reporter, so it never opens or closes one,
+ *     and it is never the anchor. While open, an other fix farther than `jitterMeters` from the fix
  *     last announced is announced again at interrupt: the thing is moving.
  *   - `missing: true` on an entry marks a thing known to be gone. Its only
  *     alert is one interrupt per new fix. No stale, left-zone or stranger-ping
@@ -143,8 +144,8 @@ export class ConditionEngine {
 
   /**
    * stranger-ping: plain distance from the anchor, no allowance for accuracy.
-   * The anchor is the newest own fix, or the oldest stored fix when the
-   * tracker has none.
+   * The anchor is the newest own fix, or the oldest fix the poll stored when
+   * the tracker has none (a history fix is never an anchor).
    */
   private async strangerPing(
     tracker: TrackerRow,
@@ -163,7 +164,7 @@ export class ConditionEngine {
     if (cls === 'unknown') return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
 
     const ownFix = await this.store.newestFixFrom(tracker.id, ownIdsFor(own, tracker.provider));
-    const anchorFix = ownFix ?? (await this.store.oldestFix(tracker.id));
+    const anchorFix = ownFix ?? (await this.store.oldestPolledFix(tracker.id));
     const anchor: AnchorInfo | null = anchorFix
       ? { distanceMeters: haversineMeters(newest, anchorFix), kind: ownFix ? 'own' : 'oldest', at: anchorFix.fix_at }
       : null;
