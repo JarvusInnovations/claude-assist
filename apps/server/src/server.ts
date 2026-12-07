@@ -756,6 +756,8 @@ await fastify.register(
         pollMinutes: fastify.config.TRACKERS_POLL_MINUTES,
         rulesFile: fastify.config.TRACKERS_RULES_FILE,
         disableSync: fastify.config.DISABLE_SYNCS || fastify.config.TRACKERS_DISABLE_SYNC,
+        mapTileUrl: fastify.config.TRACKERS_MAP_TILE_URL,
+        mapTileAttribution: fastify.config.TRACKERS_MAP_TILE_ATTRIBUTION,
       },
     });
 

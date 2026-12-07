@@ -345,6 +345,10 @@ const schema = {
     TRACKERS_RULES_FILE: { type: 'string' },
     // Keep the routes, stop the poll.
     TRACKERS_DISABLE_SYNC: { type: 'boolean', default: false },
+    // Street tile server for the admin Trackers map ({z}/{x}/{y} template) and
+    // its attribution. Unset ⇒ OpenStreetMap's standard tile server.
+    TRACKERS_MAP_TILE_URL: { type: 'string' },
+    TRACKERS_MAP_TILE_ATTRIBUTION: { type: 'string' },
 
     // Briefing module (daily briefing + join-required meeting alerts)
     ENABLE_BRIEFING: { type: 'boolean', default: true },
@@ -679,6 +683,8 @@ declare module 'fastify' {
       TRACKERS_POLL_MINUTES: number;
       TRACKERS_RULES_FILE?: string;
       TRACKERS_DISABLE_SYNC: boolean;
+      TRACKERS_MAP_TILE_URL?: string;
+      TRACKERS_MAP_TILE_ATTRIBUTION?: string;
 
       // Briefing module
       ENABLE_BRIEFING: boolean;
