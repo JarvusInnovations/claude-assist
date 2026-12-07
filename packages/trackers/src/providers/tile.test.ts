@@ -1,9 +1,10 @@
 /**
- * Tile provider tests, against SYNTHETIC fixtures (`fixtures/tile/`).
+ * Tile provider tests, against fixtures in `fixtures/tile/`.
  *
- * The fixture shapes are derived from the open-source `pytile` client
- * (2024.12.0), not recorded from a live account, and still need confirming
- * against one. Every id, name and coordinate in them is fake.
+ * The shapes come from the open-source `pytile` client (2024.12.0) and were
+ * confirmed against a live account on 2026-12-06; `tile-detail-live-shape.json`
+ * carries the full key set seen there. Every id, name, coordinate and key in
+ * the fixtures is invented.
  */
 
 import { describe, expect, it } from 'bun:test';
@@ -13,6 +14,7 @@ import {
   TILE_APP_ID,
   TileProvider,
   normalizeTimestamp,
+  stripSecrets,
   type ClientIdStore,
   type FetchLike,
 } from './tile.js';
@@ -22,6 +24,7 @@ import tileStates from './fixtures/tile/tile-states.json';
 import detailBike from './fixtures/tile/tile-detail-bike.json';
 import detailKeys from './fixtures/tile/tile-detail-keys-seconds.json';
 import detailNoState from './fixtures/tile/tile-detail-no-state.json';
+import detailLive from './fixtures/tile/tile-detail-live-shape.json';
 
 const log = {
   info: () => {},
@@ -271,5 +274,44 @@ describe('TileProvider — failures', () => {
   it('fails the whole listing when one detail call fails, rather than dropping a tracker', async () => {
     const { fetchImpl } = fakeVendor({ ...happyRoutes(), [`GET tiles/${ID2}`]: { status: 502 } });
     expect((await failure(provider(fetchImpl).listTrackers())).kind).toBe('unavailable');
+  });
+});
+
+describe('TileProvider — the live detail shape', () => {
+  const ID4 = '00000000-0000-4000-8000-000000000004';
+
+  it('maps the full live key set and never keeps auth_key in raw', async () => {
+    expect(detailLive.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
+    const { fetchImpl } = fakeVendor({
+      ...happyRoutes(),
+      'GET tiles/tile_states': { status: 200, body: { ...tileStates, result: [{ tile_id: ID4 }] } },
+      [`GET tiles/${ID4}`]: { status: 200, body: detailLive },
+    });
+    const [backpack] = await provider(fetchImpl).listTrackers();
+
+    expect(backpack).toMatchObject({
+      providerTrackerId: ID4,
+      name: 'EXAMPLE backpack',
+      kind: 'TILE',
+      lastFix: { latitude: 0.0004, longitude: -0.0006, accuracyMeters: 25 },
+    });
+    expect(backpack!.lastFix!.at.toISOString()).toBe('2025-12-31T23:00:00.000Z');
+
+    const raw = backpack!.raw as Record<string, unknown>;
+    expect('auth_key' in raw).toBe(false);
+    expect(JSON.stringify(raw)).not.toContain('FAKE-AUTH-KEY');
+    // Everything else rides along as received.
+    expect(Object.keys(raw)).toHaveLength(Object.keys(detailLive.result).length - 1);
+    // The fixture itself is untouched (raw is a copy).
+    expect(detailLive.result.auth_key).toBe('FAKE-AUTH-KEY-NOT-A-SECRET-0000');
+  });
+
+  it('strips auth_key at any depth, inside arrays too', () => {
+    const stripped = stripSecrets({
+      auth_key: 'x',
+      keep: 1,
+      nested: { auth_key: 'y', inner: [{ auth_key: 'z', ok: true }] },
+    });
+    expect(stripped).toEqual({ keep: 1, nested: { inner: [{ ok: true }] } });
   });
 });

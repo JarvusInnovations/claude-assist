@@ -2,9 +2,10 @@
  * The first provider: the Tile cloud API, spoken directly with native fetch.
  *
  * The API is UNOFFICIAL AND UNDOCUMENTED. The request and response shapes here
- * are derived from the open-source `pytile` client (2024.12.0) and have NOT yet
- * been confirmed against a live account; the fixtures under `fixtures/tile/`
- * are synthetic and carry the same caveat. A change on the vendor's side
+ * are derived from the open-source `pytile` client (2024.12.0). The client was
+ * run unchanged against a live account on 2026-12-06 and matched; the key set
+ * of `fixtures/tile/tile-detail-live-shape.json` is recorded from that run,
+ * with every value invented. A change on the vendor's side
  * surfaces as a `contract` or `unauthenticated` error, which fails the poll and
  * lets the heartbeat go stale. It never surfaces as "the tracker went quiet".
  *
@@ -300,8 +301,25 @@ export function mapTile(body: unknown, requestedId: string): ProviderTracker {
     name,
     kind,
     lastFix: readFix(result.last_tile_state),
-    raw: result,
+    raw: stripSecrets(result),
   };
+}
+
+/**
+ * Keys that are secrets, never stored. A tracker's detail carries `auth_key`,
+ * a per-tracker secret; it must not reach `raw` (and so the database).
+ */
+const SECRET_KEYS = new Set(['auth_key']);
+
+/** A deep copy of `value` with every SECRET_KEYS entry removed, at any depth. */
+export function stripSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripSecrets);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (!SECRET_KEYS.has(k)) out[k] = stripSecrets(v);
+  }
+  return out;
 }
 
 function readFix(state: unknown): ProviderFix | null {
