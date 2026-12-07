@@ -3,7 +3,8 @@
  *
  *   1. listTrackers() on each configured provider
  *   2. upsert each tracker, keeping last_polled_at
- *   3. insert a fix only when its fix time is new for that tracker
+ *   3. insert a fix only when its fix time is new for that tracker, and learn
+ *      the reporter id on a reporting device's own fix as an own reporter
  *   4. evaluate the rules for every watched tracker
  *   5. beat the heartbeat
  *
@@ -90,13 +91,25 @@ export class TrackerPoller {
     for (const { provider, trackers: listed } of answers) {
       for (const t of listed) {
         const row = await this.store.upsertTracker(
-          { provider: provider.id, providerTrackerId: t.providerTrackerId, name: t.name, kind: t.kind },
+          {
+            provider: provider.id,
+            providerTrackerId: t.providerTrackerId,
+            name: t.name,
+            kind: t.kind,
+            isReporter: t.isReporter,
+          },
           now
         );
         trackers++;
         if (t.lastFix) {
           const inserted = await this.store.insertFix(row.id, t.lastFix, now);
           if (inserted) newFixes++;
+          // A reporting device's own fix carries its own reporter id: that id
+          // is one of the owner's. Learned before the rules run, so this
+          // poll's fixes are classed with it. Idempotent.
+          if (t.isReporter && t.lastFix.reportedBy) {
+            await this.store.learnOwnReporter(provider.id, t.lastFix.reportedBy, row.id, now);
+          }
         }
       }
       missing += await this.store.markMissing(

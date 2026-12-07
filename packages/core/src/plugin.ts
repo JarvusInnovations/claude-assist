@@ -120,6 +120,13 @@ export interface TrackersPluginConfig {
   pollMinutes?: number;
   /** Path to the instance's rules file (TRACKERS_RULES_FILE). Unset ⇒ poll and store, raise nothing. */
   rulesFile?: string;
+  /**
+   * Street tile server for the admin map, as a `{z}/{x}/{y}` URL template
+   * (TRACKERS_MAP_TILE_URL). Default: OpenStreetMap's standard tile server.
+   */
+  mapTileUrl?: string;
+  /** The tile server's attribution, shown on the map (TRACKERS_MAP_TILE_ATTRIBUTION). */
+  mapTileAttribution?: string;
   /** Keep the routes, stop the poll (TRACKERS_DISABLE_SYNC or DISABLE_SYNCS). */
   disableSync?: boolean;
 }

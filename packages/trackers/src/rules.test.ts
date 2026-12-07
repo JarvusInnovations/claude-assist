@@ -57,7 +57,7 @@ async function setup(name = 'EXAMPLE bike') {
   const sink = new RecordingSink();
   const engine = new ConditionEngine(store, sink, log);
   const tracker = await store.upsertTracker(
-    { provider: 'tile', providerTrackerId: 'fake-1', name, kind: null },
+    { provider: 'tile', providerTrackerId: 'fake-1', name, kind: null, isReporter: false },
     T0
   );
   const fix = async (hours: number, latitude = 0, accuracyMeters: number | null = 20) =>
@@ -155,7 +155,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24 } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, clusterMeters: 150, breakRun: 3 } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -236,7 +236,7 @@ describe('delivery', () => {
   it('without a notifier, conditions are still recorded and a close sends nothing', async () => {
     const store = new MemoryTrackerStore();
     const engine = new ConditionEngine(store, null, log);
-    const t = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: null }, T0);
+    const t = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: null, isReporter: false }, T0);
     await engine.evaluate(await store.listTrackers(), rules(), at(24));
     expect(store.conditions).toHaveLength(1);
     await store.insertFix(t.id, { at: at(25), latitude: 0, longitude: 0, accuracyMeters: 10, reportedBy: null, details: {} }, at(25));
@@ -255,12 +255,12 @@ describe('delivery', () => {
 
   it('never says stolen or safe', () => {
     const tracker = {
-      id: 'x', provider: 'tile', provider_tracker_id: 'fake', name: 'EXAMPLE bike', kind: null,
+      id: 'x', provider: 'tile', provider_tracker_id: 'fake', name: 'EXAMPLE bike', kind: null, is_reporter: false,
       first_seen_at: T0, last_polled_at: T0, missing_since: null, last_fix_id: 'f',
       last_fix_at: T0, last_latitude: 0, last_longitude: 0, last_accuracy_meters: null, last_reported_by: null,
     };
     for (const transition of ['open', 'remind', 'close'] as const) {
-      for (const rule of ['stale', 'left-zone'] as const) {
+      for (const rule of ['stale', 'left-zone', 'stranger-ping', 'missing'] as const) {
         const m = message(transition, rule, tracker, { opened_fix_id: 'f', priority: 'notice' }, { now: at(30), zoneName: 'home' });
         expect(`${m.title} ${m.body}`).not.toMatch(/stolen|safe|theft/i);
       }
@@ -280,8 +280,18 @@ describe('rules file', () => {
   it('parses the shipped example', async () => {
     const example = await Bun.file(join(import.meta.dir, '..', 'EXAMPLE_rules.json')).json();
     const r = parseRules(example);
-    expect(r.trackers).toHaveLength(2);
-    expect(r.defaults).toEqual({ remindHours: 24, defaultAccuracyMeters: 150, staleHours: 24 });
+    expect(r.trackers).toHaveLength(4);
+    expect(r.defaults).toEqual({
+      remindHours: 24,
+      defaultAccuracyMeters: 150,
+      staleHours: 24,
+      jitterMeters: 75,
+      clusterMeters: 150,
+      breakRun: 3,
+    });
+    expect(r.trackers[1]).toMatchObject({ jitterMeters: 40 });
+    expect(r.trackers[2]).toMatchObject({ strangerPing: false });
+    expect(r.trackers[3]).toMatchObject({ missing: true });
   });
 
   it('reloads on mtime change, keeps the last good rules on a bad file, and reports once', async () => {

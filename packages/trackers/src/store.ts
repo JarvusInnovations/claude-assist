@@ -12,6 +12,7 @@ import type {
   AlertPriority,
   ConditionRow,
   FixRow,
+  OwnReporterRow,
   ProviderFix,
   RuleName,
   TrackerRow,
@@ -22,6 +23,7 @@ export interface UpsertTrackerInput {
   providerTrackerId: string;
   name: string;
   kind: string | null;
+  isReporter: boolean;
 }
 
 export interface FixQuery {
@@ -53,6 +55,18 @@ export interface TrackerStore extends ClientIdStore {
   listTrackers(): Promise<TrackerRow[]>;
   getTracker(id: string): Promise<TrackerRow | null>;
   listFixes(trackerId: string, query: FixQuery): Promise<FixRow[]>;
+  getFix(id: string): Promise<FixRow | null>;
+  /** The tracker's oldest stored fix. */
+  oldestFix(trackerId: string): Promise<FixRow | null>;
+  /** The tracker's newest fix reported by one of `reporterIds`; null when none is given or none matches. */
+  newestFixFrom(trackerId: string, reporterIds: string[]): Promise<FixRow | null>;
+
+  /**
+   * Remember a reporter id seen on a reporting device's own fix. Idempotent on
+   * (provider, reporter id): the first sighting is kept. True when it was new.
+   */
+  learnOwnReporter(provider: string, reporterId: string, trackerId: string, at: Date): Promise<boolean>;
+  listOwnReporters(): Promise<OwnReporterRow[]>;
 
   getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null>;
   openCondition(input: {
@@ -62,7 +76,10 @@ export interface TrackerStore extends ClientIdStore {
     openedAt: Date;
     openedFixId: string | null;
   }): Promise<ConditionRow>;
-  markAnnounced(conditionId: string, at: Date): Promise<void>;
+  /** An announcement went out at `at`, about `fixId` when given. */
+  markAnnounced(conditionId: string, at: Date, fixId?: string | null): Promise<void>;
+  /** Set the fix the condition counts as announced, without claiming a notification went out. */
+  markFixAnnounced(conditionId: string, fixId: string | null): Promise<void>;
   markReminded(conditionId: string, at: Date): Promise<void>;
   closeCondition(conditionId: string, at: Date): Promise<void>;
   listConditions(query: ConditionQuery): Promise<ConditionRow[]>;
@@ -104,12 +121,13 @@ export class PgTrackerStore implements TrackerStore {
   async upsertTracker(input: UpsertTrackerInput, polledAt: Date): Promise<TrackerRow> {
     const [row] = await this.sql<TrackerRow[]>`
       INSERT INTO trackers.trackers
-        (provider, provider_tracker_id, name, kind, first_seen_at, last_polled_at)
+        (provider, provider_tracker_id, name, kind, is_reporter, first_seen_at, last_polled_at)
       VALUES (${input.provider}, ${input.providerTrackerId}, ${input.name}, ${input.kind},
-              ${polledAt}, ${polledAt})
+              ${input.isReporter}, ${polledAt}, ${polledAt})
       ON CONFLICT (provider, provider_tracker_id) DO UPDATE SET
         name = EXCLUDED.name,
         kind = EXCLUDED.kind,
+        is_reporter = EXCLUDED.is_reporter,
         last_polled_at = EXCLUDED.last_polled_at,
         missing_since = NULL
       RETURNING *
@@ -186,6 +204,44 @@ export class PgTrackerStore implements TrackerStore {
     return rows.map(toFixRow);
   }
 
+  async getFix(id: string): Promise<FixRow | null> {
+    const [row] = await this.sql<FixRow[]>`SELECT * FROM trackers.fixes WHERE id = ${id}`;
+    return row ? toFixRow(row) : null;
+  }
+
+  async oldestFix(trackerId: string): Promise<FixRow | null> {
+    const [row] = await this.sql<FixRow[]>`
+      SELECT * FROM trackers.fixes WHERE tracker_id = ${trackerId} ORDER BY fix_at ASC LIMIT 1
+    `;
+    return row ? toFixRow(row) : null;
+  }
+
+  async newestFixFrom(trackerId: string, reporterIds: string[]): Promise<FixRow | null> {
+    if (reporterIds.length === 0) return null;
+    const [row] = await this.sql<FixRow[]>`
+      SELECT * FROM trackers.fixes
+      WHERE tracker_id = ${trackerId} AND reported_by = ANY(${reporterIds}::text[])
+      ORDER BY fix_at DESC LIMIT 1
+    `;
+    return row ? toFixRow(row) : null;
+  }
+
+  async learnOwnReporter(provider: string, reporterId: string, trackerId: string, at: Date): Promise<boolean> {
+    const result = await this.sql`
+      INSERT INTO trackers.own_reporters (provider, reporter_id, tracker_id, first_seen_at)
+      VALUES (${provider}, ${reporterId}, ${trackerId}, ${at})
+      ON CONFLICT (provider, reporter_id) DO NOTHING
+    `;
+    return result.count > 0;
+  }
+
+  async listOwnReporters(): Promise<OwnReporterRow[]> {
+    return this.sql<OwnReporterRow[]>`
+      SELECT provider, reporter_id, tracker_id, first_seen_at
+      FROM trackers.own_reporters ORDER BY provider, reporter_id
+    `;
+  }
+
   async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {
     const [row] = await this.sql<ConditionRow[]>`
       SELECT * FROM trackers.conditions
@@ -209,8 +265,19 @@ export class PgTrackerStore implements TrackerStore {
     return row!;
   }
 
-  async markAnnounced(conditionId: string, at: Date): Promise<void> {
-    await this.sql`UPDATE trackers.conditions SET announced_at = ${at} WHERE id = ${conditionId}`;
+  async markAnnounced(conditionId: string, at: Date, fixId?: string | null): Promise<void> {
+    if (fixId === undefined) {
+      await this.sql`UPDATE trackers.conditions SET announced_at = ${at} WHERE id = ${conditionId}`;
+    } else {
+      await this.sql`
+        UPDATE trackers.conditions SET announced_at = ${at}, announced_fix_id = ${fixId}
+        WHERE id = ${conditionId}
+      `;
+    }
+  }
+
+  async markFixAnnounced(conditionId: string, fixId: string | null): Promise<void> {
+    await this.sql`UPDATE trackers.conditions SET announced_fix_id = ${fixId} WHERE id = ${conditionId}`;
   }
 
   async markReminded(conditionId: string, at: Date): Promise<void> {

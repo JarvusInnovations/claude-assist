@@ -28,6 +28,13 @@ export interface ProviderTracker {
   providerTrackerId: string;
   name: string;
   kind: string | null;
+  /**
+   * True when this is one of the owner's phones, not a tag. A reporting
+   * device's own fixes carry its own reporter id, which is how the module
+   * learns which reporters are the owner's (specs/modules/trackers.md, "Whose
+   * phone reported it"). For Tile: kind `PHONE`.
+   */
+  isReporter: boolean;
   /** null when the vendor returned no state for it. */
   lastFix: ProviderFix | null;
 }
@@ -65,6 +72,8 @@ export interface TrackerRow {
   provider_tracker_id: string;
   name: string;
   kind: string | null;
+  /** One of the owner's phones (a reporting device), not a tag. */
+  is_reporter: boolean;
   first_seen_at: Date;
   last_polled_at: Date;
   missing_since: Date | null;
@@ -88,7 +97,27 @@ export interface FixRow {
   details: Record<string, unknown>;
 }
 
-export type RuleName = 'stale' | 'left-zone';
+/**
+ * Whose phone reported a fix, computed when read: `own` when its reporter is
+ * one of the owner's learned reporters, `other` when it has a different one,
+ * `unknown` when it has none.
+ */
+export type ReporterClass = 'own' | 'other' | 'unknown';
+
+/** One learned own reporter: a reporter id seen on a reporting device's own fix. */
+export interface OwnReporterRow {
+  provider: string;
+  reporter_id: string;
+  tracker_id: string | null;
+  first_seen_at: Date;
+}
+
+/**
+ * The rules, plus `missing`: not a rule in the spec's table but a flag on a
+ * tracker's entry. While the flag is set an open `missing` condition holds the
+ * last fix announced, so each new fix is announced once.
+ */
+export type RuleName = 'stale' | 'left-zone' | 'stranger-ping' | 'missing';
 
 /** Same tiers as the notify dispatcher. */
 export type AlertPriority = 'interrupt' | 'notice';
@@ -101,6 +130,8 @@ export interface ConditionRow {
   opened_at: Date;
   opened_fix_id: string | null;
   announced_at: Date | null;
+  /** The fix the last announcement was about (stranger-ping movement, missing). */
+  announced_fix_id: string | null;
   last_reminded_at: Date | null;
   closed_at: Date | null;
 }
@@ -119,12 +150,25 @@ export interface TrackerRuleEntry {
   staleHours?: number;
   /** A key into `zones`. */
   zone?: string;
+  /** false turns `stranger-ping` off for this tracker; it is on by default. */
+  strangerPing?: boolean;
+  /** stranger-ping distance threshold in meters; falls back to defaults.jitterMeters. */
+  jitterMeters?: number;
+  /** A thing known to be gone: every new fix is announced at interrupt. */
+  missing?: boolean;
+  /** Estimate: a fix fits the cluster within max(clusterMeters, 3 x accuracy). */
+  clusterMeters?: number;
+  /** Estimate: this many consecutive non-fitting fixes end the walk back. */
+  breakRun?: number;
 }
 
 export interface RulesDefaults {
   remindHours: number;
   defaultAccuracyMeters: number;
   staleHours: number;
+  jitterMeters: number;
+  clusterMeters: number;
+  breakRun: number;
 }
 
 export interface Rules {
@@ -137,4 +181,7 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   remindHours: 24,
   defaultAccuracyMeters: 150,
   staleHours: 24,
+  jitterMeters: 75,
+  clusterMeters: 150,
+  breakRun: 3,
 };

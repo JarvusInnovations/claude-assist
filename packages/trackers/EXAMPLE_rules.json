@@ -2,7 +2,9 @@
   "zones": { "home": { "latitude": 0, "longitude": 0, "radiusMeters": 150 } },
   "trackers": [
     { "match": { "name": "EXAMPLE bike" }, "staleHours": 24, "zone": "home" },
-    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72 }
+    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72, "jitterMeters": 40 },
+    { "match": { "name": "EXAMPLE suitcase" }, "strangerPing": false },
+    { "match": { "name": "EXAMPLE scooter" }, "missing": true }
   ],
-  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150 }
+  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75, "clusterMeters": 150, "breakRun": 3 }
 }

@@ -300,11 +300,12 @@ describe('TileProvider — the live detail shape', () => {
       providerTrackerId: ID4,
       name: 'EXAMPLE backpack',
       kind: 'TILE',
+      isReporter: false,
       lastFix: { latitude: 0.0004, longitude: -0.0006, accuracyMeters: 25 },
     });
     expect(backpack.lastFix!.at.toISOString()).toBe('2025-12-31T23:00:00.000Z');
     // The seam carries named fields only: no payload rides along.
-    expect(Object.keys(backpack).sort()).toEqual(['kind', 'lastFix', 'name', 'providerTrackerId']);
+    expect(Object.keys(backpack).sort()).toEqual(['isReporter', 'kind', 'lastFix', 'name', 'providerTrackerId']);
     expect(Object.keys(backpack.lastFix!).sort()).toEqual(
       ['accuracyMeters', 'at', 'details', 'latitude', 'longitude', 'reportedBy']
     );
@@ -382,6 +383,16 @@ describe('TileProvider — the live detail shape', () => {
       else body.result.last_tile_state.client_uuid = value;
       expect(mapTile(body, ID4).lastFix!.reportedBy).toBeNull();
     }
+  });
+
+  it('marks a tracker of kind PHONE as a reporting device, and a tag as not one', () => {
+    const phone = structuredClone(detailLive) as { result: Record<string, unknown> };
+    phone.result.tile_type = 'PHONE';
+    expect(mapTile(phone, ID4).isReporter).toBe(true);
+    expect(mapTile(detailLive, ID4).isReporter).toBe(false);
+    const noKind = structuredClone(detailLive) as { result: Record<string, unknown> };
+    delete noKind.result.tile_type;
+    expect(mapTile(noKind, ID4).isReporter).toBe(false);
   });
 
   it('leaves the vendor payload it was given untouched', async () => {
