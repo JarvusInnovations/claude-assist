@@ -9,8 +9,8 @@ pr: 286
 
 # Plan: Trackers module — poll, log and alert on Bluetooth tracker fixes
 
-> **In progress:** steps 2–9 are built and tested offline; the vendor contract
-> (step 1) and the live-instance check still need the operator's real account.
+> **In progress:** steps 1–9 are done and the vendor contract is confirmed; the
+> live-instance check still needs a deployed instance.
 
 ## Scope
 
@@ -38,9 +38,10 @@ and the local Bluetooth presence provider.
    response per call as a test fixture. The API is undocumented, so the fixtures
    are the contract the client is written against. No account data in the
    repo: ids, names, coordinates and tokens in fixtures are replaced.
-   **Not yet done.** The client and its fixtures were instead derived from the
-   open-source `pytile` client (2024.12.0) and are synthetic. Confirming them
-   against a live account is still open; see Notes.
+   **Done differently.** The client was first written from the open-source
+   `pytile` client (2024.12.0), then run unchanged against a live account on
+   2026-12-06, and it matched. The fixture shape (`tile-detail-live-shape.json`)
+   is recorded from that run; every value in it is invented. See Notes.
 2. **Package skeleton**: `packages/trackers` as a `createPlugin()` plugin, added
    to the workspace, the `.dockerignore` whitelist and the Dockerfile, and
    registered in the host after notify.
@@ -63,11 +64,12 @@ and the local Bluetooth presence provider.
 - [x] `bun test` passes with no live database and no network.
 - [x] Provider tests: fixtures parse; seconds and milliseconds both normalize;
       a rejected session re-logs in once, then raises `unauthenticated`; a
-      changed shape raises `contract`. (Against the synthetic, pytile-derived
-      fixtures; see the next box.)
-- [ ] The fixtures are confirmed against a live account (plan step 1): one
-      redacted response per call, the shapes match, and the provider tests
-      still pass against them.
+      changed shape raises `contract`. (Against the fixtures, whose shape the next
+      box confirms.)
+- [x] The fixtures are confirmed against a live account (plan step 1): the
+      client ran unchanged against all four calls, the detail fixture's key
+      set is recorded from that run (values invented), and the provider tests
+      pass against it.
 - [x] Poller tests: a repeated fix inserts nothing; a new fix inserts one row;
       a failed poll writes nothing, evaluates no rule and does not beat.
 - [x] Rule tests: `stale` opens at the threshold and closes on a new fix;
@@ -87,13 +89,16 @@ and the local Bluetooth presence provider.
 
 ## Notes
 
-### Vendor contract: derived from pytile, not yet confirmed
+### Vendor contract: derived from pytile, confirmed live
 
-No live account was used. The client follows `pytile` 2024.12.0
-(`pytile/api.py`, `pytile/tile.py`), and the fixtures in
-`packages/trackers/src/providers/fixtures/tile/` are synthetic: fake ids,
-`EXAMPLE` names, coordinates near 0,0. Each of these is an assumption a live
-account must confirm:
+The client follows `pytile` 2024.12.0 (`pytile/api.py`, `pytile/tile.py`). It
+was run against a live account on 2026-12-06 and matched unchanged: all four
+calls answered 200, auth is the `session` cookie, timestamps are milliseconds,
+no 412 was seen, and `tile_type` values were `TILE` and `PHONE`. The fixture
+shape in `packages/trackers/src/providers/fixtures/tile/` is recorded from
+that run (`tile-detail-live-shape.json` carries the full key set); every value
+is invented: zero UUIDs, `EXAMPLE` names, coordinates near 0,0. Confirmed,
+except where marked:
 
 - Base URL `https://production.tile-api.com/api/v1`; headers `User-Agent`,
   `tile_api_version: 1.0`, `tile_app_id: ios-tile-production`,
@@ -106,10 +111,12 @@ account must confirm:
 - "List trackers with state" is two endpoints: `GET tiles/tile_states` gives
   `result[].tile_id`, then `GET tiles/{id}` per tracker gives
   `result.{tile_uuid, name, tile_type, last_tile_state}`. A detail answering
-  412 is skipped (pytile notes this for label-type trackers).
+  412 is skipped (pytile notes this for label-type trackers; not seen live).
 - `last_tile_state.{latitude, longitude, h_accuracy, timestamp}` is the fix;
   pytile reads `timestamp` as milliseconds, and the client also accepts seconds.
-- 401 means rejected credentials.
+- 401 means rejected credentials (from pytile; not exercised live).
+- A live detail also carries `auth_key`, a per-tracker secret. It is stripped
+  before the payload is stored as `raw`, and no route serves `raw`.
 
 ### Where the build goes past or reads into the spec
 
