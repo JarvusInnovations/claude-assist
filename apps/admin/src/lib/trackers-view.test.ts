@@ -26,8 +26,13 @@ function tracker(name: string, watched: boolean): TrackerSummary {
   };
 }
 
-function fix(id: string, iso: string, cls: TrackerFix['reporter_class'] = 'other'): TrackerFix {
-  return { id, fix_at: iso, latitude: 0, longitude: 0, accuracy_meters: 20, reported_by: null, reporter_class: cls };
+function fix(
+  id: string,
+  iso: string,
+  cls: TrackerFix['reporter_class'] = 'other',
+  source: TrackerFix['source'] = 'poll'
+): TrackerFix {
+  return { id, fix_at: iso, latitude: 0, longitude: 0, accuracy_meters: 20, reported_by: null, reporter_class: cls, source };
 }
 
 const estimate = (over: Partial<TrackerEstimate> = {}): TrackerEstimate => ({
@@ -93,6 +98,12 @@ describe('trackers view', () => {
     expect(label).toContain('±20 m');
     expect(label).toContain('own phone');
     expect(label).toContain('used in the estimate');
+    expect(label).not.toContain('history');
+  });
+
+  it('says when a fix came from vendor history', () => {
+    const label = fixLabel(fix('h', '2026-01-09T12:00:00Z', 'unknown', 'history'), 'used');
+    expect(label).toContain('no reporter · from vendor history · used in the estimate');
   });
 
   it('formats ages', () => {

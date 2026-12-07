@@ -700,6 +700,8 @@ export interface TrackerFix {
   accuracy_meters: number | null;
   reported_by: string | null;
   reporter_class: ReporterClass;
+  /** `history`: brought in from the vendor's history, with no reporter. */
+  source: "poll" | "history";
 }
 
 export interface TrackerFixesResponse {
