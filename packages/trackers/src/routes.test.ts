@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import Fastify from 'fastify';
 import type { Scheduler } from '@jarvus/claude-assist-core';
-import trackersPlugin, { heartbeatThreshold, pollCron } from './index.js';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import trackersPlugin, { heartbeatThreshold, historyHeartbeatThreshold, pollCron, TRACKERS_HISTORY, TRACKERS_POLL } from './index.js';
 import { MemoryTrackerStore } from './memory-store.js';
 import { registerTrackerRoutes } from './routes.js';
 import { parseRules } from './rules-file.js';
@@ -65,6 +68,7 @@ describe('routes', () => {
     ]);
     expect(all.fixes[0].details).toEqual({ owned: true, client_rssi: -62 });
     for (const f of all.fixes) expect('raw' in f).toBe(false);
+    expect(all.fixes.map((f: { source: string }) => f.source)).toEqual(['poll', 'poll', 'poll']);
 
     const windowed = (
       await app.inject({
@@ -167,12 +171,85 @@ describe('estimate and map routes', () => {
   });
 });
 
+describe('a fix from history', () => {
+  it('GET /trackers/:id/fixes says where each fix came from', async () => {
+    const { app, store, bike } = await seeded();
+    await store.recordHistory(
+      bike.id,
+      [{ at: new Date(T0.getTime() + 0.5 * HOUR), latitude: 0.0005, longitude: 0, accuracyMeters: 15, reportedBy: null, details: {} }],
+      T0,
+      T0
+    );
+    const { fixes } = (await app.inject({ url: `/trackers/${bike.id}/fixes` })).json();
+    expect(fixes.map((f: { source: string; reporter_class: string }) => [f.source, f.reporter_class])).toEqual([
+      ['poll', 'other'],
+      ['poll', 'unknown'],
+      ['history', 'unknown'],
+      ['poll', 'other'],
+    ]);
+  });
+});
+
 describe('scheduling helpers', () => {
   it('derives the cron and the heartbeat threshold from pollMinutes', () => {
     expect(pollCron(5)).toBe('*/5 * * * *');
     expect(pollCron(120)).toBe('0 */2 * * *');
     expect(heartbeatThreshold(5)).toBe('30 minutes');
     expect(heartbeatThreshold(15)).toBe('90 minutes');
+  });
+
+  it('derives the history cron and its heartbeat threshold from historyHours', () => {
+    expect(pollCron(6 * 60)).toBe('0 */6 * * *');
+    expect(historyHeartbeatThreshold(6)).toBe('24 hours');
+  });
+});
+
+describe('configured boot: the history task', () => {
+  async function boot(historyHours?: number) {
+    const dir = await mkdtemp(join(tmpdir(), 'trackers-boot-'));
+    const rulesFile = join(dir, 'rules.json');
+    await writeFile(rulesFile, JSON.stringify({ trackers: [{ match: { name: 'EXAMPLE bag' } }] }));
+    const app = Fastify();
+    const registered: string[] = [];
+    const heartbeats: string[] = [];
+    const scheduler: Scheduler = {
+      register: (task) => void registered.push(task.name),
+      list: () => [],
+      trigger: async () => {},
+      stop: () => {},
+    };
+    app.decorate('scheduler', scheduler);
+    app.decorate('heartbeats', {
+      register: async (reg: { name: string }) => void heartbeats.push(reg.name),
+      beat: async () => {},
+      list: async () => [],
+    } as never);
+    // Booting never queries; a throwing stand-in proves it.
+    app.decorate('sql', new Proxy(() => {}, { apply: () => { throw new Error('no database in this test'); } }) as never);
+    await app.register(trackersPlugin, {
+      trackersConfig: {
+        tileEmail: 'fake-account',
+        tilePassword: 'fake-password',
+        rulesFile,
+        ...(historyHours === undefined ? {} : { historyHours }),
+      },
+    });
+    await app.ready();
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+    return { registered, heartbeats };
+  }
+
+  it('is scheduled by default, with its own heartbeat beside the poll', async () => {
+    const { registered, heartbeats } = await boot();
+    expect(registered).toEqual([TRACKERS_POLL, TRACKERS_HISTORY]);
+    expect(heartbeats).toEqual([TRACKERS_POLL, TRACKERS_HISTORY]);
+  });
+
+  it('TRACKERS_HISTORY_HOURS=0 schedules no history task and registers no history heartbeat', async () => {
+    const { registered, heartbeats } = await boot(0);
+    expect(registered).toEqual([TRACKERS_POLL]);
+    expect(heartbeats).toEqual([TRACKERS_POLL]);
   });
 });
 
