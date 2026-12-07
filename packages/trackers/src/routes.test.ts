@@ -38,6 +38,8 @@ describe('routes', () => {
   it('GET /trackers/:id/fixes returns the log newest first, with since/until/limit', async () => {
     const { app, bike } = await seeded();
     const all = (await app.inject({ method: 'GET', url: `/trackers/${bike.id}/fixes` })).json();
+    // The stored vendor payload is never served.
+    for (const f of all.fixes) expect('raw' in f).toBe(false);
     expect(all.fixes.map((f: { latitude: number }) => f.latitude)).toEqual([0.002, 0.001, 0]);
 
     const windowed = (

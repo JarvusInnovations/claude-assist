@@ -4,6 +4,8 @@
  *   GET /trackers                          every tracker, its newest fix and age, open conditions
  *   GET /trackers/:id/fixes?since=&until=&limit=   the log, newest first
  *   GET /trackers/conditions?open=true     open (and, without the flag, recent) conditions
+ *
+ * None of them returns a fix's `raw` vendor payload.
  */
 
 import type { FastifyPluginAsync } from 'fastify';
@@ -132,7 +134,9 @@ export const registerTrackerRoutes: FastifyPluginAsync<TrackerRoutesConfig> = as
         ...(until ? { until } : {}),
         limit,
       });
-      return { tracker_id: tracker.id, name: tracker.name, fixes, count: fixes.length };
+      // The vendor payload (`raw`) stays in the database; it is never served.
+      const served = fixes.map(({ raw: _raw, ...fix }) => fix);
+      return { tracker_id: tracker.id, name: tracker.name, fixes: served, count: served.length };
     }
   );
 };
