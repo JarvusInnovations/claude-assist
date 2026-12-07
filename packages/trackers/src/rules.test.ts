@@ -258,6 +258,7 @@ describe('delivery', () => {
       id: 'x', provider: 'tile', provider_tracker_id: 'fake', name: 'EXAMPLE bike', kind: null, is_reporter: false,
       first_seen_at: T0, last_polled_at: T0, missing_since: null, last_fix_id: 'f',
       last_fix_at: T0, last_latitude: 0, last_longitude: 0, last_accuracy_meters: null, last_reported_by: null,
+      history_synced_through: null,
     };
     for (const transition of ['open', 'remind', 'close'] as const) {
       for (const rule of ['stale', 'left-zone', 'stranger-ping', 'missing'] as const) {

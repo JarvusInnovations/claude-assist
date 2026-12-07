@@ -43,6 +43,14 @@ export interface ProviderTracker {
 export interface TrackerProvider {
   readonly id: string;
   listTrackers(): Promise<ProviderTracker[]>;
+  /**
+   * Optional: the vendor's own history of one tracker's fixes between `from`
+   * and `to`, sorted oldest first with one fix per time. A provider without it
+   * is skipped by the history task; one whose account lacks the feature raises
+   * `unavailable`. A history fix has no reporter and empty `details`
+   * (specs/modules/trackers.md, "Filling gaps from vendor history").
+   */
+  listHistory?(providerTrackerId: string, from: Date, to: Date): Promise<ProviderFix[]>;
 }
 
 /**
@@ -83,7 +91,12 @@ export interface TrackerRow {
   last_longitude: number | null;
   last_accuracy_meters: number | null;
   last_reported_by: string | null;
+  /** How far the history task has asked for this tracker; null until its first run. */
+  history_synced_through: Date | null;
 }
+
+/** Where a stored fix came from: the module's own poll, or the vendor's history. */
+export type FixSource = 'poll' | 'history';
 
 export interface FixRow {
   id: string;
@@ -93,6 +106,7 @@ export interface FixRow {
   longitude: number;
   accuracy_meters: number | null;
   reported_by: string | null;
+  source: FixSource;
   observed_at: Date;
   details: Record<string, unknown>;
 }

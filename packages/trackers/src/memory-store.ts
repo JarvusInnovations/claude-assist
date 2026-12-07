@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { ConditionQuery, FixQuery, TrackerStore, UpsertTrackerInput } from './store.js';
+import { distinctByTime, type ConditionQuery, type FixQuery, type TrackerStore, type UpsertTrackerInput } from './store.js';
 import type {
   AlertPriority,
   ConditionRow,
@@ -59,6 +59,7 @@ export class MemoryTrackerStore implements TrackerStore {
       last_longitude: null,
       last_accuracy_meters: null,
       last_reported_by: null,
+      history_synced_through: null,
     };
     this.trackers.push(row);
     return { ...row };
@@ -69,31 +70,78 @@ export class MemoryTrackerStore implements TrackerStore {
     fix: ProviderFix,
     observedAt: Date
   ): Promise<FixRow | null> {
-    if (this.fixes.some((f) => f.tracker_id === trackerId && f.fix_at.getTime() === fix.at.getTime())) {
-      return null;
+    const existing = this.fixes.find((f) => f.tracker_id === trackerId && f.fix_at.getTime() === fix.at.getTime());
+    if (existing && existing.source === 'poll') return null;
+    let row: FixRow;
+    if (existing) {
+      // A fix history stored first: the poll's report replaces it (it has the reporter).
+      existing.latitude = fix.latitude;
+      existing.longitude = fix.longitude;
+      existing.accuracy_meters = fix.accuracyMeters;
+      existing.reported_by = fix.reportedBy;
+      existing.source = 'poll';
+      existing.details = { ...fix.details };
+      row = existing;
+    } else {
+      row = {
+        id: randomUUID(),
+        tracker_id: trackerId,
+        fix_at: fix.at,
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        accuracy_meters: fix.accuracyMeters,
+        reported_by: fix.reportedBy,
+        source: 'poll',
+        observed_at: observedAt,
+        details: { ...fix.details },
+      };
+      this.fixes.push(row);
     }
-    const row: FixRow = {
-      id: randomUUID(),
-      tracker_id: trackerId,
-      fix_at: fix.at,
-      latitude: fix.latitude,
-      longitude: fix.longitude,
-      accuracy_meters: fix.accuracyMeters,
-      reported_by: fix.reportedBy,
-      observed_at: observedAt,
-      details: { ...fix.details },
-    };
-    this.fixes.push(row);
     const tracker = this.trackers.find((t) => t.id === trackerId);
-    if (tracker && (tracker.last_fix_at === null || tracker.last_fix_at < row.fix_at)) {
-      tracker.last_fix_id = row.id;
-      tracker.last_fix_at = row.fix_at;
-      tracker.last_latitude = row.latitude;
-      tracker.last_longitude = row.longitude;
-      tracker.last_accuracy_meters = row.accuracy_meters;
-      tracker.last_reported_by = row.reported_by;
+    if (tracker && (tracker.last_fix_at === null || tracker.last_fix_at < row.fix_at || tracker.last_fix_id === row.id)) {
+      this.setNewest(tracker, row);
     }
     return { ...row, details: { ...row.details } };
+  }
+
+  async recordHistory(trackerId: string, fixes: ProviderFix[], syncedThrough: Date, observedAt: Date): Promise<number> {
+    const tracker = this.trackers.find((t) => t.id === trackerId);
+    let inserted = 0;
+    let newest: FixRow | null = null;
+    for (const fix of distinctByTime(fixes)) {
+      if (this.fixes.some((f) => f.tracker_id === trackerId && f.fix_at.getTime() === fix.at.getTime())) continue;
+      const row: FixRow = {
+        id: randomUUID(),
+        tracker_id: trackerId,
+        fix_at: fix.at,
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        accuracy_meters: fix.accuracyMeters,
+        reported_by: null,
+        source: 'history',
+        observed_at: observedAt,
+        details: {},
+      };
+      this.fixes.push(row);
+      inserted++;
+      if (!newest || row.fix_at > newest.fix_at) newest = row;
+    }
+    if (tracker) {
+      if (newest && (tracker.last_fix_at === null || tracker.last_fix_at < newest.fix_at)) {
+        this.setNewest(tracker, newest);
+      }
+      tracker.history_synced_through = syncedThrough;
+    }
+    return inserted;
+  }
+
+  private setNewest(tracker: TrackerRow, row: FixRow): void {
+    tracker.last_fix_id = row.id;
+    tracker.last_fix_at = row.fix_at;
+    tracker.last_latitude = row.latitude;
+    tracker.last_longitude = row.longitude;
+    tracker.last_accuracy_meters = row.accuracy_meters;
+    tracker.last_reported_by = row.reported_by;
   }
 
   async markMissing(provider: string, seenIds: string[], at: Date): Promise<number> {
@@ -136,9 +184,9 @@ export class MemoryTrackerStore implements TrackerStore {
     return f ? { ...f, details: { ...f.details } } : null;
   }
 
-  async oldestFix(trackerId: string): Promise<FixRow | null> {
+  async oldestPolledFix(trackerId: string): Promise<FixRow | null> {
     const mine = this.fixes
-      .filter((f) => f.tracker_id === trackerId)
+      .filter((f) => f.tracker_id === trackerId && f.source === 'poll')
       .sort((a, b) => a.fix_at.getTime() - b.fix_at.getTime());
     return mine[0] ? { ...mine[0], details: { ...mine[0].details } } : null;
   }

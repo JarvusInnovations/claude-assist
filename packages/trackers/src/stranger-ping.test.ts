@@ -33,9 +33,17 @@ async function setup(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<str
       { at: at(hours), latitude: north(meters), longitude: 0, accuracyMeters: 500, reportedBy: by, details: {} },
       at(hours)
     );
+  /** A fix brought in from vendor history: no reporter, `source: history`. */
+  const historyFix = (hours: number, meters: number) =>
+    store.recordHistory(
+      tag.id,
+      [{ at: at(hours), latitude: north(meters), longitude: 0, accuracyMeters: 30, reportedBy: null, details: {} }],
+      at(hours),
+      at(hours)
+    );
   const run = async (hours: number, r = rules) => engine.evaluate(await store.listTrackers(), r, at(hours));
   const pings = () => store.conditions.filter((c) => c.rule === 'stranger-ping');
-  return { store, sent, fix, run, pings };
+  return { store, sent, fix, historyFix, run, pings, tag };
 }
 
 describe('stranger-ping', () => {
@@ -153,6 +161,66 @@ describe('stranger-ping', () => {
     await run(1);
     expect(pings()).toHaveLength(0);
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('stranger-ping and history fixes', () => {
+  it('a newest fix from history, far from the anchor, opens nothing', async () => {
+    const { sent, fix, historyFix, run, pings } = await setup();
+    await fix(0, 0, OWN);
+    await run(0);
+    await historyFix(1, 5000);
+    await run(1);
+    expect(pings()).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('a newest fix from history at the anchor neither closes nor re-announces an open one', async () => {
+    const { sent, fix, historyFix, run, pings } = await setup();
+    await fix(0, 0, OWN);
+    await fix(1, 500, STRANGER);
+    await run(1);
+    expect(pings()).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    await historyFix(2, 0); // where the owner left it, but no one is known to have reported it
+    await run(2);
+    await historyFix(3, 3000); // far away, and still no reporter
+    await run(3);
+    expect(pings()[0]!.closed_at).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is never the anchor: an older history fix does not stand in for the oldest polled fix', async () => {
+    const { sent, fix, historyFix, run, pings } = await setup();
+    await fix(10, 0, STRANGER); // the oldest polled fix, no own fix on record
+    await run(10);
+    await historyFix(1, 5000); // backfilled, older than anything polled, 5 km off
+    await fix(11, 50, STRANGER); // 50 m from the polled anchor, 4.95 km from the history fix
+    await run(11);
+    expect(pings()).toHaveLength(0);
+    await fix(12, 200, STRANGER);
+    await run(12);
+    expect(pings()).toHaveLength(1);
+    expect(sent[0]!.body).toContain('200 m from its anchor');
+  });
+
+  it("the poll's report of a fix history stored first gives it the reporter, and then it counts", async () => {
+    const { store, fix, historyFix, run, pings, tag } = await setup();
+    await fix(0, 0, OWN);
+    await run(0);
+    await historyFix(1, 500);
+    await run(1);
+    expect(pings()).toHaveLength(0);
+    const before = store.fixes.find((f) => f.fix_at.getTime() === at(1).getTime())!;
+    expect(before.source).toBe('history');
+
+    await fix(1, 500, STRANGER); // the poll sees the same fix, with its reporter
+    const after = store.fixes.filter((f) => f.tracker_id === tag.id && f.fix_at.getTime() === at(1).getTime());
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: before.id, source: 'poll', reported_by: STRANGER });
+    expect((await store.getTracker(tag.id))!.last_reported_by).toBe(STRANGER);
+    await run(2);
+    expect(pings()).toHaveLength(1);
   });
 });
 
