@@ -4,14 +4,15 @@ import type { Scheduler } from '@jarvus/claude-assist-core';
 import trackersPlugin, { heartbeatThreshold, pollCron } from './index.js';
 import { MemoryTrackerStore } from './memory-store.js';
 import { registerTrackerRoutes } from './routes.js';
+import { parseRules } from './rules-file.js';
 
 const T0 = new Date('2026-01-01T00:00:00Z');
 const HOUR = 60 * 60 * 1000;
 
 async function seeded() {
   const store = new MemoryTrackerStore();
-  const bike = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: 'TILE' }, T0);
-  await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-2', name: 'EXAMPLE keys', kind: 'TILE' }, T0);
+  const bike = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: 'TILE', isReporter: false }, T0);
+  await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-2', name: 'EXAMPLE keys', kind: 'TILE', isReporter: false }, T0);
   for (const h of [0, 1, 2]) {
     await store.insertFix(
       bike.id,
@@ -92,6 +93,80 @@ describe('routes', () => {
   });
 });
 
+describe('estimate and map routes', () => {
+  async function scatter() {
+    const store = new MemoryTrackerStore();
+    const bag = await store.upsertTracker(
+      { provider: 'tile', providerTrackerId: 'fake-3', name: 'EXAMPLE bag', kind: 'TILE', isReporter: false },
+      T0
+    );
+    // Five fixes around 0,0 from strangers, one stray far away.
+    const points = [
+      [0, 0],
+      [0.0002, 0.0001],
+      [-0.0002, 0.0001],
+      [0.03, 0], // stray, about 3.3 km off
+      [0.0001, -0.0002],
+      [-0.0001, -0.0001],
+    ];
+    for (const [i, [lat, lon]] of points.entries()) {
+      await store.insertFix(
+        bag.id,
+        {
+          at: new Date(T0.getTime() + (points.length - i) * HOUR),
+          latitude: lat!,
+          longitude: lon!,
+          accuracyMeters: 25,
+          reportedBy: 'fake-stranger',
+          details: {},
+        },
+        T0
+      );
+    }
+    const rules = { current: async () => parseRules({ trackers: [{ match: { name: 'EXAMPLE bag' } }] }) };
+    const app = Fastify();
+    await app.register(registerTrackerRoutes, {
+      store,
+      rules,
+      now: () => new Date(T0.getTime() + 10 * HOUR),
+      map: { tileUrl: 'https://tiles.example.invalid/{z}/{x}/{y}.png', attribution: 'EXAMPLE tiles' },
+    });
+    return { app, bag };
+  }
+
+  it('GET /trackers/:id/estimate answers the cluster, with the fixes used and skipped', async () => {
+    const { app, bag } = await scatter();
+    const res = await app.inject({ url: `/trackers/${bag.id}/estimate` });
+    expect(res.statusCode).toBe(200);
+    const e = res.json();
+    expect(e).toMatchObject({ tracker_id: bag.id, basis: 'median', used: 5, skipped: 1 });
+    expect(Math.abs(e.latitude)).toBeLessThan(0.0003);
+    expect(e.used_fix_ids).toHaveLength(5);
+    expect(e.skipped_fix_ids).toHaveLength(1);
+
+    const since = (await app.inject({ url: `/trackers/${bag.id}/estimate?since=2026-01-01T04:30:00Z` })).json();
+    expect(since).toMatchObject({ basis: 'newest', used: 2 });
+    expect((await app.inject({ url: `/trackers/${bag.id}/estimate?since=nope` })).statusCode).toBe(400);
+    expect((await app.inject({ url: '/trackers/00000000-0000-4000-8000-000000000000/estimate' })).statusCode).toBe(404);
+  });
+
+  it('GET /trackers carries watched, is_reporter and the configured tile server', async () => {
+    const { app } = await scatter();
+    const body = (await app.inject({ url: '/trackers' })).json();
+    expect(body.map).toEqual({ tile_url: 'https://tiles.example.invalid/{z}/{x}/{y}.png', attribution: 'EXAMPLE tiles' });
+    expect(body.trackers[0]).toMatchObject({ name: 'EXAMPLE bag', watched: true, is_reporter: false });
+    expect(body.trackers[0].last_fix.reporter_class).toBe('other');
+  });
+
+  it('defaults to OpenStreetMap tiles and its attribution, and watches nothing without rules', async () => {
+    const { app } = await seeded();
+    const body = (await app.inject({ url: '/trackers' })).json();
+    expect(body.map.tile_url).toBe('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+    expect(body.map.attribution).toContain('OpenStreetMap');
+    expect(body.trackers.every((t: { watched: boolean }) => t.watched === false)).toBe(true);
+  });
+});
+
 describe('scheduling helpers', () => {
   it('derives the cron and the heartbeat threshold from pollMinutes', () => {
     expect(pollCron(5)).toBe('*/5 * * * *');
@@ -125,6 +200,7 @@ describe('unconfigured boot', () => {
     expect(app.hasRoute({ method: 'GET', url: '/trackers' })).toBe(true);
     expect(app.hasRoute({ method: 'GET', url: '/trackers/:id/fixes' })).toBe(true);
     expect(app.hasRoute({ method: 'GET', url: '/trackers/conditions' })).toBe(true);
+    expect(app.hasRoute({ method: 'GET', url: '/trackers/:id/estimate' })).toBe(true);
     const own = lines.filter((l) => l.msg.startsWith('Trackers'));
     expect(own).toHaveLength(1);
     expect(own[0]!.msg).toContain('no provider configured');

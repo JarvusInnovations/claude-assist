@@ -22,6 +22,7 @@ import { BriefingPage } from "@/pages/BriefingPage";
 import { DigestPage } from "@/pages/DigestPage";
 import { UrgencyPage } from "@/pages/UrgencyPage";
 import { ClassificationPage } from "@/pages/ClassificationPage";
+import { TrackersPage } from "@/pages/TrackersPage";
 
 function App() {
   return (
@@ -45,6 +46,7 @@ function App() {
           <Route path="briefing" element={<BriefingPage />} />
           <Route path="urgency" element={<UrgencyPage />} />
           <Route path="classification" element={<ClassificationPage />} />
+          <Route path="trackers" element={<TrackersPage />} />
           <Route path="accounts" element={<AccountsPage />} />
           <Route path="accounts/:id" element={<AccountDetailPage />} />
           <Route path="emails" element={<EmailsPage />} />

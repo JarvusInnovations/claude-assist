@@ -44,6 +44,9 @@ import {
 
 export const TILE_PROVIDER_ID = 'tile';
 
+/** The vendor's `tile_type` for one of the owner's phones (a reporting device). */
+export const TILE_REPORTER_KIND = 'PHONE';
+
 export const TILE_API_BASE = 'https://production.tile-api.com/api/v1';
 
 /**
@@ -303,6 +306,9 @@ export function mapTile(body: unknown, requestedId: string): ProviderTracker {
     providerTrackerId: uuid,
     name,
     kind,
+    // The owner's phones come back as trackers of kind PHONE; their own fixes
+    // carry the client_uuid that marks a fix of a tag as the owner's.
+    isReporter: kind === TILE_REPORTER_KIND,
     lastFix: readFix(result.last_tile_state, result),
   };
 }

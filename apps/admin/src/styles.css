@@ -127,3 +127,18 @@
     color: hsl(var(--foreground));
   }
 }
+
+/* Trackers map: the estimate marker, a ringed dot that reads apart from the fixes. */
+.tracker-estimate-icon span {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: var(--c);
+  border: 4px solid white;
+  box-shadow: 0 0 0 2px var(--c), 0 1px 4px rgb(0 0 0 / 0.4);
+}
+.leaflet-container {
+  font: inherit;
+  z-index: 0;
+}

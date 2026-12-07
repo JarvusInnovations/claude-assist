@@ -1,7 +1,8 @@
 /**
  * Trackers module — a location log for the owner's Bluetooth trackers, kept in
  * the instance's own database, with alerts on what the vendor's app does not
- * raise: a tracker that has gone quiet, and one that has left its zone.
+ * raise: a tracker that has gone quiet, one that has left its zone, and one a
+ * stranger's phone found somewhere it was not left.
  * See specs/modules/trackers.md.
  *
  * Wiring: providers (the vendor behind one seam) → a scheduled poll that
@@ -29,7 +30,7 @@ import { ConditionEngine, type AlertSink } from './conditions.js';
 import { TrackerPoller } from './poller.js';
 import { TileProvider } from './providers/tile.js';
 import { RulesFile } from './rules-file.js';
-import { registerTrackerRoutes } from './routes.js';
+import { DEFAULT_MAP_TILES, registerTrackerRoutes } from './routes.js';
 import { PgTrackerStore, type TrackerStore } from './store.js';
 import type { TrackerProvider } from './types.js';
 
@@ -64,7 +65,41 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
   const config: TrackersPluginConfig = options.trackersConfig ?? {};
   const store: TrackerStore = new PgTrackerStore(fastify.sql);
 
-  await fastify.register(registerTrackerRoutes, { store });
+  const sink: AlertSink | null = fastify.notify
+    ? {
+        async send(input) {
+          const result = await fastify.notify!.notify(input);
+          if (result.status === 'error') {
+            throw new Error(`notify failed: ${(result.errors ?? []).join('; ') || 'unknown'}`);
+          }
+        },
+      }
+    : null;
+
+  // Built before the routes, which read it for `watched`; it reads the file
+  // lazily, so an unconfigured boot stays quiet.
+  const rules: RulesFile | null = config.rulesFile
+    ? new RulesFile(config.rulesFile, fastify.log, async (problem) => {
+        try {
+          await sink?.send({
+            priority: 'notice',
+            title: 'Trackers: rules file did not parse',
+            body: `${problem}. Keeping the last good rules.`,
+          });
+        } catch (err) {
+          fastify.log.warn({ err }, 'Trackers: could not send the rules-file notice');
+        }
+      })
+    : null;
+
+  await fastify.register(registerTrackerRoutes, {
+    store,
+    rules,
+    map: {
+      tileUrl: config.mapTileUrl || DEFAULT_MAP_TILES.tileUrl,
+      attribution: config.mapTileAttribution || DEFAULT_MAP_TILES.attribution,
+    },
+  });
 
   const providers: TrackerProvider[] = [];
   if (config.tileEmail && config.tilePassword) {
@@ -79,33 +114,10 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
     return;
   }
 
-  const sink: AlertSink | null = fastify.notify
-    ? {
-        async send(input) {
-          const result = await fastify.notify!.notify(input);
-          if (result.status === 'error') {
-            throw new Error(`notify failed: ${(result.errors ?? []).join('; ') || 'unknown'}`);
-          }
-        },
-      }
-    : null;
   if (!sink) {
     fastify.log.warn('Trackers: fastify.notify is absent; polling and storing, alerts are off');
   }
-
-  let rules: RulesFile | null = null;
-  if (config.rulesFile) {
-    rules = new RulesFile(config.rulesFile, fastify.log, async (problem) => {
-      try {
-        await sink?.send({
-          priority: 'notice',
-          title: 'Trackers: rules file did not parse',
-          body: `${problem}. Keeping the last good rules.`,
-        });
-      } catch (err) {
-        fastify.log.warn({ err }, 'Trackers: could not send the rules-file notice');
-      }
-    });
+  if (rules) {
     await rules.current();
   } else {
     fastify.log.info('Trackers: TRACKERS_RULES_FILE unset; polling and storing, raising nothing');
@@ -153,11 +165,13 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
 });
 
 export * from './types.js';
-export { TileProvider, normalizeTimestamp, TILE_PROVIDER_ID, type ClientIdStore, type FetchLike } from './providers/tile.js';
+export { TileProvider, normalizeTimestamp, TILE_PROVIDER_ID, TILE_REPORTER_KIND, type ClientIdStore, type FetchLike } from './providers/tile.js';
 export { PgTrackerStore, type TrackerStore } from './store.js';
 export { MemoryTrackerStore } from './memory-store.js';
 export { TrackerPoller, type PollResult } from './poller.js';
 export { ConditionEngine, RULE_PRIORITY, type AlertSink, type EvaluationSummary } from './conditions.js';
 export { RulesFile, RulesFileError, parseRules, type RulesSource } from './rules-file.js';
 export { haversineMeters, zoneVerdict, isStale, matchRule } from './rules.js';
-export { registerTrackerRoutes, type TrackerRoutesConfig } from './routes.js';
+export { registerTrackerRoutes, DEFAULT_MAP_TILES, type MapTiles, type TrackerRoutesConfig } from './routes.js';
+export { estimateLocation, weightedGeometricMedian, fixWeight, EPISODE_CAP, type Estimate, type EstimateFix } from './estimate.js';
+export { classifyReporter, ownReporterIndex } from './reporters.js';

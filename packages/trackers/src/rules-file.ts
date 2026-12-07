@@ -43,6 +43,11 @@ export function parseRules(doc: unknown): Rules {
       optNum(defaultsRaw.defaultAccuracyMeters, 'defaults.defaultAccuracyMeters', 0) ??
       DEFAULT_RULES_DEFAULTS.defaultAccuracyMeters,
     staleHours: optNum(defaultsRaw.staleHours, 'defaults.staleHours', 0) ?? DEFAULT_RULES_DEFAULTS.staleHours,
+    jitterMeters:
+      optNum(defaultsRaw.jitterMeters, 'defaults.jitterMeters', 0) ?? DEFAULT_RULES_DEFAULTS.jitterMeters,
+    clusterMeters:
+      optNum(defaultsRaw.clusterMeters, 'defaults.clusterMeters', 0) ?? DEFAULT_RULES_DEFAULTS.clusterMeters,
+    breakRun: optInt(defaultsRaw.breakRun, 'defaults.breakRun', 1) ?? DEFAULT_RULES_DEFAULTS.breakRun,
   };
 
   const trackers: TrackerRuleEntry[] = [];
@@ -62,10 +67,20 @@ export function parseRules(doc: unknown): Rules {
         throw new RulesFileError(`${where}.zone names an unknown zone`);
       }
       const staleHours = optNum(t.staleHours, `${where}.staleHours`, 0);
+      const jitterMeters = optNum(t.jitterMeters, `${where}.jitterMeters`, 0);
+      const strangerPing = optBool(t.strangerPing, `${where}.strangerPing`);
+      const missing = optBool(t.missing, `${where}.missing`);
+      const clusterMeters = optNum(t.clusterMeters, `${where}.clusterMeters`, 0);
+      const breakRun = optInt(t.breakRun, `${where}.breakRun`, 1);
       trackers.push({
         match: { ...(name !== undefined ? { name } : {}), ...(id !== undefined ? { id } : {}) },
         ...(staleHours !== undefined ? { staleHours } : {}),
         ...(zone !== undefined ? { zone } : {}),
+        ...(jitterMeters !== undefined ? { jitterMeters } : {}),
+        ...(strangerPing !== undefined ? { strangerPing } : {}),
+        ...(missing !== undefined ? { missing } : {}),
+        ...(clusterMeters !== undefined ? { clusterMeters } : {}),
+        ...(breakRun !== undefined ? { breakRun } : {}),
       });
     });
   }
@@ -156,6 +171,18 @@ function num(value: unknown, where: string, min?: number, max?: number): number 
 
 function optNum(value: unknown, where: string, min?: number): number | undefined {
   return value === undefined ? undefined : num(value, where, min);
+}
+
+function optInt(value: unknown, where: string, min: number): number | undefined {
+  const n = optNum(value, where, min);
+  if (n !== undefined && !Number.isInteger(n)) throw new RulesFileError(`${where} must be a whole number`);
+  return n;
+}
+
+function optBool(value: unknown, where: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw new RulesFileError(`${where} must be true or false`);
+  return value;
 }
 
 function optString(value: unknown, where: string): string | undefined {

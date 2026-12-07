@@ -650,3 +650,76 @@ export interface PageListResponse {
   pages: PageSummary[];
   count: number;
 }
+
+// --- Trackers module (specs/modules/trackers.md) ---
+
+export type ReporterClass = "own" | "other" | "unknown";
+
+export interface TrackerCondition {
+  id: string;
+  tracker_id: string;
+  rule: "stale" | "left-zone" | "stranger-ping" | "missing";
+  priority: "interrupt" | "notice";
+  opened_at: string;
+  announced_at: string | null;
+  closed_at: string | null;
+}
+
+export interface TrackerSummary {
+  id: string;
+  provider: string;
+  name: string;
+  kind: string | null;
+  is_reporter: boolean;
+  watched: boolean;
+  missing_since: string | null;
+  last_fix: {
+    at: string;
+    latitude: number;
+    longitude: number;
+    accuracy_meters: number | null;
+    reported_by: string | null;
+    reporter_class: ReporterClass;
+    age_seconds: number;
+    map_url: string;
+  } | null;
+  open_conditions: TrackerCondition[];
+}
+
+export interface TrackerListResponse {
+  trackers: TrackerSummary[];
+  count: number;
+  map: { tile_url: string; attribution: string };
+}
+
+export interface TrackerFix {
+  id: string;
+  fix_at: string;
+  latitude: number;
+  longitude: number;
+  accuracy_meters: number | null;
+  reported_by: string | null;
+  reporter_class: ReporterClass;
+}
+
+export interface TrackerFixesResponse {
+  tracker_id: string;
+  name: string;
+  fixes: TrackerFix[];
+  count: number;
+}
+
+export interface TrackerEstimate {
+  tracker_id: string;
+  name: string;
+  basis: "median" | "own" | "newest" | "none";
+  latitude: number | null;
+  longitude: number | null;
+  half_radius_meters: number | null;
+  episode_start: string | null;
+  newest_fix_at: string | null;
+  used: number;
+  skipped: number;
+  used_fix_ids: string[];
+  skipped_fix_ids: string[];
+}

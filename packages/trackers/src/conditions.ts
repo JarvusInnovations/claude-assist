@@ -12,6 +12,14 @@
  *   - Closing sends one `notice`, and only if the open had been announced.
  *   - A tracker that stops being watched (or loses its zone) has its open
  *     conditions closed silently: nothing happened to the tracker.
+ *   - `stranger-ping` (the "it is somewhere I did not leave it" alarm) opens
+ *     when the newest fix is an OTHER fix farther than `jitterMeters` from the
+ *     anchor (the newest own fix, else the oldest stored fix) and closes on an
+ *     own fix. While open, an other fix farther than `jitterMeters` from the fix
+ *     last announced is announced again at interrupt: the thing is moving.
+ *   - `missing: true` on an entry marks a thing known to be gone. Its only
+ *     alert is one interrupt per new fix. No stale, left-zone or stranger-ping
+ *     is evaluated for it (any open one closes silently), and it never reminds.
  *
  * Every message states what a fix is, never more: the tracker's name, the
  * rule, the last fix time and age, the accuracy, and a map link. Never
@@ -21,8 +29,18 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { NotifyInput } from '@jarvus/claude-assist-core';
 import type { TrackerStore } from './store.js';
-import type { AlertPriority, ConditionRow, RuleName, Rules, TrackerRow } from './types.js';
-import { fixAgeMs, formatAge, formatUtc, isStale, mapUrl, matchRule, zoneVerdict } from './rules.js';
+import type { AlertPriority, ConditionRow, FixRow, RuleName, Rules, TrackerRow } from './types.js';
+import {
+  fixAgeMs,
+  formatAge,
+  formatUtc,
+  haversineMeters,
+  isStale,
+  mapUrl,
+  matchRule,
+  zoneVerdict,
+} from './rules.js';
+import { classifyReporter, ownIdsFor, ownReporterIndex, type OwnReporters } from './reporters.js';
 
 /** Delivers one alert. Throws when delivery failed, so the announce is retried. */
 export interface AlertSink {
@@ -32,6 +50,8 @@ export interface AlertSink {
 export const RULE_PRIORITY: Record<RuleName, AlertPriority> = {
   stale: 'notice',
   'left-zone': 'interrupt',
+  'stranger-ping': 'interrupt',
+  missing: 'interrupt',
 };
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -50,10 +70,19 @@ export interface EvaluationSummary {
   notified: number;
 }
 
+/** What a stranger-ping message says about the anchor. */
+export interface AnchorInfo {
+  distanceMeters: number;
+  /** `own`: the newest own fix; `oldest`: no own fix on record, the oldest stored fix. */
+  kind: 'own' | 'oldest';
+  at: Date;
+}
+
 interface Context {
   now: Date;
   rules: Rules;
   zoneName: string | null;
+  anchor?: AnchorInfo | null;
 }
 
 export class ConditionEngine {
@@ -65,21 +94,24 @@ export class ConditionEngine {
 
   async evaluate(trackers: TrackerRow[], rules: Rules, now: Date): Promise<EvaluationSummary> {
     const summary: EvaluationSummary = { opened: 0, closed: 0, reminded: 0, notified: 0 };
+    const own = ownReporterIndex(await this.store.listOwnReporters());
 
     for (const tracker of trackers) {
       const entry = matchRule(tracker, rules);
+      const missing = entry?.missing === true;
+      const base = { now, rules, zoneName: null };
 
       // stale
       let stale: Desired = 'off';
-      if (entry) {
+      if (entry && !missing) {
         const hours = entry.staleHours ?? rules.defaults.staleHours;
         stale = isStale(tracker, hours, now) ? 'open' : 'closed';
       }
-      await this.apply(tracker, 'stale', stale, { now, rules, zoneName: null }, summary);
+      await this.apply(tracker, 'stale', stale, base, summary);
 
       // left-zone
       let left: Desired = 'off';
-      const zoneName = entry?.zone ?? null;
+      const zoneName = missing ? null : (entry?.zone ?? null);
       const zone = zoneName ? rules.zones[zoneName] : undefined;
       if (zone) {
         if (tracker.last_fix_at && tracker.last_latitude !== null && tracker.last_longitude !== null) {
@@ -98,8 +130,100 @@ export class ConditionEngine {
         }
       }
       await this.apply(tracker, 'left-zone', left, { now, rules, zoneName }, summary);
+
+      // stranger-ping
+      const pingOn = entry !== null && !missing && entry.strangerPing !== false;
+      await this.strangerPing(tracker, pingOn, entry?.jitterMeters ?? rules.defaults.jitterMeters, own, base, summary);
+
+      // missing
+      await this.missing(tracker, missing, base, summary);
     }
     return summary;
+  }
+
+  /**
+   * stranger-ping: plain distance from the anchor, no allowance for accuracy.
+   * The anchor is the newest own fix, or the oldest stored fix when the
+   * tracker has none.
+   */
+  private async strangerPing(
+    tracker: TrackerRow,
+    on: boolean,
+    jitterMeters: number,
+    own: OwnReporters,
+    ctx: Context,
+    summary: EvaluationSummary
+  ): Promise<void> {
+    if (!on) return this.apply(tracker, 'stranger-ping', 'off', ctx, summary);
+    const newest = tracker.last_fix_id ? await this.store.getFix(tracker.last_fix_id) : null;
+    if (!newest) return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
+
+    const cls = classifyReporter(newest.reported_by, own.get(tracker.provider));
+    if (cls === 'own') return this.apply(tracker, 'stranger-ping', 'closed', ctx, summary);
+    if (cls === 'unknown') return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
+
+    const ownFix = await this.store.newestFixFrom(tracker.id, ownIdsFor(own, tracker.provider));
+    const anchorFix = ownFix ?? (await this.store.oldestFix(tracker.id));
+    const anchor: AnchorInfo | null = anchorFix
+      ? { distanceMeters: haversineMeters(newest, anchorFix), kind: ownFix ? 'own' : 'oldest', at: anchorFix.fix_at }
+      : null;
+    const pingCtx: Context = { ...ctx, anchor };
+
+    const open = await this.store.getOpenCondition(tracker.id, 'stranger-ping');
+    if (!open) {
+      const beyond = anchor !== null && anchor.distanceMeters > jitterMeters;
+      return this.apply(tracker, 'stranger-ping', beyond ? 'open' : 'keep', pingCtx, summary);
+    }
+
+    // Open and announced: a later other fix beyond jitter from the fix last
+    // announced is announced again at interrupt, because the thing is moving.
+    if (open.announced_at && newest.id !== open.announced_fix_id) {
+      const lastId = open.announced_fix_id ?? open.opened_fix_id;
+      const last: FixRow | null = lastId ? await this.store.getFix(lastId) : null;
+      if (last && haversineMeters(newest, last) > jitterMeters) {
+        if (await this.deliver(message('move', 'stranger-ping', tracker, open, pingCtx), tracker, 'stranger-ping')) {
+          await this.store.markAnnounced(open.id, ctx.now, newest.id);
+          summary.notified++;
+        }
+        return;
+      }
+    }
+    return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+  }
+
+  /**
+   * missing: one interrupt per new fix, whoever reported it and wherever it
+   * is. When the flag is first seen the newest fix is the baseline, announced
+   * by nobody; only fixes after it are news. Never reminds; closes silently.
+   */
+  private async missing(tracker: TrackerRow, flagged: boolean, ctx: Context, summary: EvaluationSummary): Promise<void> {
+    const open = await this.store.getOpenCondition(tracker.id, 'missing');
+    if (!flagged) {
+      if (open) {
+        await this.store.closeCondition(open.id, ctx.now);
+        summary.closed++;
+        this.log.info({ tracker: tracker.id, rule: 'missing', silent: true }, 'Trackers: condition closed');
+      }
+      return;
+    }
+    if (!open) {
+      const condition = await this.store.openCondition({
+        trackerId: tracker.id,
+        rule: 'missing',
+        priority: RULE_PRIORITY.missing,
+        openedAt: ctx.now,
+        openedFixId: tracker.last_fix_id,
+      });
+      await this.store.markFixAnnounced(condition.id, tracker.last_fix_id);
+      summary.opened++;
+      this.log.info({ tracker: tracker.id, rule: 'missing' }, 'Trackers: condition opened, baseline set');
+      return;
+    }
+    if (!tracker.last_fix_id || tracker.last_fix_id === open.announced_fix_id) return;
+    if (await this.deliver(message('fix', 'missing', tracker, open, ctx), tracker, 'missing')) {
+      await this.store.markAnnounced(open.id, ctx.now, tracker.last_fix_id);
+      summary.notified++;
+    }
   }
 
   private async apply(
@@ -123,7 +247,7 @@ export class ConditionEngine {
       summary.opened++;
       this.log.info({ tracker: tracker.id, rule }, 'Trackers: condition opened');
       if (await this.deliver(message('open', rule, tracker, condition, ctx), tracker, rule)) {
-        await this.store.markAnnounced(condition.id, ctx.now);
+        await this.store.markAnnounced(condition.id, ctx.now, tracker.last_fix_id);
         summary.notified++;
       }
       return;
@@ -144,7 +268,7 @@ export class ConditionEngine {
       // The opening notification never went out (no notifier at the time, or
       // delivery failed). Try again at the original priority.
       if (await this.deliver(message('open', rule, tracker, open, ctx), tracker, rule)) {
-        await this.store.markAnnounced(open.id, ctx.now);
+        await this.store.markAnnounced(open.id, ctx.now, tracker.last_fix_id);
         summary.notified++;
       }
       return;
@@ -152,8 +276,10 @@ export class ConditionEngine {
 
     const remindHours = ctx.rules.defaults.remindHours;
     if (remindHours <= 0) return;
-    const last = open.last_reminded_at ?? open.announced_at;
-    if (ctx.now.getTime() - last.getTime() < remindHours * HOUR_MS) return;
+    // A stranger-ping movement announcement moves announced_at, which restarts
+    // the reminder clock: the later of the two is the last word sent.
+    const last = Math.max(open.announced_at.getTime(), open.last_reminded_at?.getTime() ?? 0);
+    if (ctx.now.getTime() - last < remindHours * HOUR_MS) return;
     if (await this.deliver(message('remind', rule, tracker, open, ctx), tracker, rule)) {
       await this.store.markReminded(open.id, ctx.now);
       summary.reminded++;
@@ -175,7 +301,14 @@ export class ConditionEngine {
 
 // ── messages ──────────────────────────────────────────────────────────────
 
-type Transition = 'open' | 'remind' | 'close';
+type Transition = 'open' | 'remind' | 'close' | 'move' | 'fix';
+
+const RULE_LINE: Record<RuleName, (zone: string) => string> = {
+  stale: () => 'Rule: stale.',
+  'left-zone': (zone) => `Rule: left-zone (${zone}).`,
+  'stranger-ping': () => 'Rule: stranger-ping.',
+  missing: () => 'Rule: missing.',
+};
 
 /** Build the notification for a transition. Exported for tests. */
 export function message(
@@ -183,37 +316,53 @@ export function message(
   rule: RuleName,
   tracker: TrackerRow,
   condition: Pick<ConditionRow, 'opened_fix_id' | 'priority'>,
-  ctx: { now: Date; zoneName: string | null }
+  ctx: { now: Date; zoneName: string | null; anchor?: AnchorInfo | null }
 ): NotifyInput {
-  const priority: AlertPriority = transition === 'open' ? condition.priority : 'notice';
+  // Opening, a stranger-ping move and a missing tracker's new fix keep the
+  // rule's priority; reminders and closes are notices.
+  const priority: AlertPriority =
+    transition === 'open' || transition === 'move' || transition === 'fix' ? condition.priority : 'notice';
   const age = formatAge(fixAgeMs(tracker, ctx.now));
   const zone = ctx.zoneName ?? 'its zone';
+  const name = tracker.name;
+  const away = ctx.anchor ? `${Math.round(ctx.anchor.distanceMeters)} m from its anchor` : 'away from its anchor';
 
   let title: string;
   if (rule === 'stale') {
-    if (transition === 'open') title = `${tracker.name}: no new fix in ${age}`;
-    else if (transition === 'remind') title = `${tracker.name}: still no new fix (${age})`;
+    if (transition === 'open') title = `${name}: no new fix in ${age}`;
+    else if (transition === 'remind') title = `${name}: still no new fix (${age})`;
     else
       title =
         tracker.last_fix_id !== condition.opened_fix_id
-          ? `${tracker.name}: new fix`
-          : `${tracker.name}: no longer past the stale threshold`;
+          ? `${name}: new fix`
+          : `${name}: no longer past the stale threshold`;
+  } else if (rule === 'left-zone') {
+    if (transition === 'open') title = `${name}: last fix outside ${zone}`;
+    else if (transition === 'remind') title = `${name}: last fix still outside ${zone}`;
+    else title = `${name}: fix back inside ${zone}`;
+  } else if (rule === 'stranger-ping') {
+    if (transition === 'open') title = `${name}: another phone reported it ${away}`;
+    else if (transition === 'move') title = `${name}: reported again, moved, ${away}`;
+    else if (transition === 'remind') title = `${name}: last fix still from another phone, ${away}`;
+    else title = `${name}: your own phone reported it`;
   } else {
-    if (transition === 'open') title = `${tracker.name}: last fix outside ${zone}`;
-    else if (transition === 'remind') title = `${tracker.name}: last fix still outside ${zone}`;
-    else title = `${tracker.name}: fix back inside ${zone}`;
+    title = `${name}: new fix (marked missing)`;
   }
 
-  const ruleLine = rule === 'stale' ? 'Rule: stale.' : `Rule: left-zone (${zone}).`;
   let body: string;
   let url: string | undefined;
   if (tracker.last_fix_at && tracker.last_latitude !== null && tracker.last_longitude !== null) {
     const accuracy =
       tracker.last_accuracy_meters === null ? 'unknown' : `±${Math.round(tracker.last_accuracy_meters)} m`;
-    body = `${ruleLine} Last fix ${formatUtc(tracker.last_fix_at)}, ${age} ago, accuracy ${accuracy}.`;
+    body = `${RULE_LINE[rule](zone)} Last fix ${formatUtc(tracker.last_fix_at)}, ${age} ago, accuracy ${accuracy}.`;
     url = mapUrl({ latitude: tracker.last_latitude, longitude: tracker.last_longitude });
   } else {
-    body = `${ruleLine} No fix since first seen ${formatUtc(tracker.first_seen_at)}, ${age} ago.`;
+    body = `${RULE_LINE[rule](zone)} No fix since first seen ${formatUtc(tracker.first_seen_at)}, ${age} ago.`;
+  }
+  if (rule === 'stranger-ping' && transition !== 'close' && ctx.anchor) {
+    const anchorAge = formatAge(Math.max(0, ctx.now.getTime() - ctx.anchor.at.getTime()));
+    const what = ctx.anchor.kind === 'own' ? 'the last own fix' : 'the oldest stored fix (no own fix on record)';
+    body += ` ${Math.round(ctx.anchor.distanceMeters)} m from its anchor, ${what}, ${anchorAge} old.`;
   }
 
   return { priority, title, body, ...(url ? { url, urlTitle: 'Map of last fix' } : {}) };

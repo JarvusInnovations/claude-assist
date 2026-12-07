@@ -108,8 +108,10 @@ maybeDescribe('migration 002 on a table that already holds fixes', () => {
       WHERE id = ${trackerA}
     `;
 
+    // Then 002 alone; later migrations have their own tests.
+    await copyFile(join(MIGRATIONS, '002-trackers-stored-fields.sql'), join(only001, '002-trackers-stored-fields.sql'));
     const started = performance.now();
-    expect(await runMigrations(sql, { migrationsDir: MIGRATIONS, schema: 'trackers' })).toEqual([
+    expect(await runMigrations(sql, { migrationsDir: only001, schema: 'trackers' })).toEqual([
       '002-trackers-stored-fields.sql',
     ]);
     migrationMs = performance.now() - started;
@@ -210,10 +212,12 @@ maybeDescribe('migration 002 on a table that already holds fixes', () => {
     expect(migrationMs).toBeLessThan(5_000);
   });
 
-  it('PgTrackerStore writes and reads reported_by and details after the migration', async () => {
+  it('PgTrackerStore writes and reads reported_by and details after the migrations', async () => {
+    // The store is written against the latest schema.
+    await runMigrations(sql, { migrationsDir: MIGRATIONS, schema: 'trackers' });
     const store = new PgTrackerStore(sql);
     const t = await store.upsertTracker(
-      { provider: 'tile', providerTrackerId: 'fake-c', name: 'EXAMPLE bike', kind: 'TILE' },
+      { provider: 'tile', providerTrackerId: 'fake-c', name: 'EXAMPLE bike', kind: 'TILE', isReporter: false },
       new Date('2026-02-01T00:00:00Z')
     );
     const inserted = await store.insertFix(

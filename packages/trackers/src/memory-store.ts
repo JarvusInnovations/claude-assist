@@ -13,6 +13,7 @@ import type {
   AlertPriority,
   ConditionRow,
   FixRow,
+  OwnReporterRow,
   ProviderFix,
   RuleName,
   TrackerRow,
@@ -22,6 +23,7 @@ export class MemoryTrackerStore implements TrackerStore {
   readonly trackers: TrackerRow[] = [];
   readonly fixes: FixRow[] = [];
   readonly conditions: ConditionRow[] = [];
+  readonly ownReporters: OwnReporterRow[] = [];
   readonly clientIds = new Map<string, string>();
 
   async ensureClientId(provider: string, mint: () => string): Promise<string> {
@@ -36,6 +38,7 @@ export class MemoryTrackerStore implements TrackerStore {
     if (existing) {
       existing.name = input.name;
       existing.kind = input.kind;
+      existing.is_reporter = input.isReporter;
       existing.last_polled_at = polledAt;
       existing.missing_since = null;
       return { ...existing };
@@ -46,6 +49,7 @@ export class MemoryTrackerStore implements TrackerStore {
       provider_tracker_id: input.providerTrackerId,
       name: input.name,
       kind: input.kind,
+      is_reporter: input.isReporter,
       first_seen_at: polledAt,
       last_polled_at: polledAt,
       missing_since: null,
@@ -127,6 +131,35 @@ export class MemoryTrackerStore implements TrackerStore {
       .map((f) => ({ ...f, details: { ...f.details } }));
   }
 
+  async getFix(id: string): Promise<FixRow | null> {
+    const f = this.fixes.find((row) => row.id === id);
+    return f ? { ...f, details: { ...f.details } } : null;
+  }
+
+  async oldestFix(trackerId: string): Promise<FixRow | null> {
+    const mine = this.fixes
+      .filter((f) => f.tracker_id === trackerId)
+      .sort((a, b) => a.fix_at.getTime() - b.fix_at.getTime());
+    return mine[0] ? { ...mine[0], details: { ...mine[0].details } } : null;
+  }
+
+  async newestFixFrom(trackerId: string, reporterIds: string[]): Promise<FixRow | null> {
+    const mine = this.fixes
+      .filter((f) => f.tracker_id === trackerId && f.reported_by !== null && reporterIds.includes(f.reported_by))
+      .sort((a, b) => b.fix_at.getTime() - a.fix_at.getTime());
+    return mine[0] ? { ...mine[0], details: { ...mine[0].details } } : null;
+  }
+
+  async learnOwnReporter(provider: string, reporterId: string, trackerId: string, at: Date): Promise<boolean> {
+    if (this.ownReporters.some((r) => r.provider === provider && r.reporter_id === reporterId)) return false;
+    this.ownReporters.push({ provider, reporter_id: reporterId, tracker_id: trackerId, first_seen_at: at });
+    return true;
+  }
+
+  async listOwnReporters(): Promise<OwnReporterRow[]> {
+    return this.ownReporters.map((r) => ({ ...r }));
+  }
+
   async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {
     const c = this.conditions.find((row) => row.tracker_id === trackerId && row.rule === rule && !row.closed_at);
     return c ? { ...c } : null;
@@ -150,6 +183,7 @@ export class MemoryTrackerStore implements TrackerStore {
       opened_at: input.openedAt,
       opened_fix_id: input.openedFixId,
       announced_at: null,
+      announced_fix_id: null,
       last_reminded_at: null,
       closed_at: null,
     };
@@ -163,8 +197,14 @@ export class MemoryTrackerStore implements TrackerStore {
     return c;
   }
 
-  async markAnnounced(conditionId: string, at: Date): Promise<void> {
-    this.condition(conditionId).announced_at = at;
+  async markAnnounced(conditionId: string, at: Date, fixId?: string | null): Promise<void> {
+    const c = this.condition(conditionId);
+    c.announced_at = at;
+    if (fixId !== undefined) c.announced_fix_id = fixId;
+  }
+
+  async markFixAnnounced(conditionId: string, fixId: string | null): Promise<void> {
+    this.condition(conditionId).announced_fix_id = fixId;
   }
 
   async markReminded(conditionId: string, at: Date): Promise<void> {

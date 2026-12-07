@@ -27,6 +27,7 @@ function tracker(id: string, fixHours: number | null, over: Partial<ProviderTrac
     providerTrackerId: id,
     name: `EXAMPLE ${id}`,
     kind: 'TILE',
+    isReporter: false,
     lastFix:
       fixHours === null
         ? null
