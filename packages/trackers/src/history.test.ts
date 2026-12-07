@@ -217,7 +217,7 @@ describe('history raises nothing', () => {
 
     // The next poll evaluates the rules as usual, on the newest fix history set.
     const engine = new ConditionEngine(store, { send: async (i) => void sent.push(i) }, silentLog);
-    const poller = new TrackerPoller([provider], store, engine, staticRules(rules), async () => {}, silentLog);
+    const poller = new TrackerPoller([provider], store, engine, staticRules(rules!), async () => {}, silentLog);
     provider.listed = [
       { providerTrackerId: 'bag', name: 'EXAMPLE bag', kind: 'TILE', isReporter: false, lastFix: null },
       { providerTrackerId: 'bike', name: 'EXAMPLE bike', kind: 'TILE', isReporter: false, lastFix: null },
