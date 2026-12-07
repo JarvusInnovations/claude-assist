@@ -27,10 +27,13 @@ exists and what it would take, and writes the answer under Notes.
    and a backfill of own reporters from fixes already stored.
 2. Stores and poller: learn own reporters as fixes arrive; classify at read.
 3. Rules: `stranger-ping` with its anchor, `jitterMeters`, re-announce on
-   movement, and `strangerPing: false`; the `missing` flag. Rules file parsing
-   and the `EXAMPLE_` file follow.
-4. Estimate: the weighted geometric median over the episode, as a pure function
-   with tests, and its route.
+   movement, and `strangerPing: false`; the `missing` flag, which silences
+   every other rule for its tracker. Rules file parsing and the `EXAMPLE_`
+   file follow.
+4. Estimate: the episode found by walking back from the newest fix
+   (`clusterMeters`, `breakRun`, strays skipped, an own fix ends the walk), the
+   weighted geometric median of the fixes used, as a pure function with tests,
+   and its route returning the fixes used and skipped.
 5. Routes: `reporter_class`, `watched`, `is_reporter`.
 6. Admin UI: the Trackers screen, following the admin app's existing patterns
    for routing, data fetching and styling.
@@ -47,12 +50,51 @@ exists and what it would take, and writes the answer under Notes.
       later other fix is beyond `jitterMeters` from the one last announced; is
       silent with `strangerPing: false`.
 - [ ] `missing`: each new fix is announced once at `interrupt`.
+- [ ] `missing` silences the rest: no `stale` opens for a missing tracker, a
+      `stale` already open closes without a notice, and neither `left-zone`
+      nor `stranger-ping` is evaluated for it.
 - [ ] Estimate: a scatter with one far outlier lands near the cluster; fewer
       than three fixes returns the newest with `basis: "newest"`; an own fix
       newer than the rest is the estimate.
+- [ ] Episode walk: a single stray is skipped; three misses in a row end the
+      walk and older fixes are unused; an own fix ends the walk; two clusters
+      well apart in time give the newer one. The route returns `used`,
+      `skipped` and the ids of each.
 - [ ] Migration `003` runs on a database that already holds fixes and fills
       `own_reporters` from them.
 - [ ] The Trackers screen builds, and was looked at in a browser against seeded
       data at a phone width and a desktop width: list, one tracker's scatter
-      with both colors and accuracy rings, the estimate marker, the time
-      control, and the everything view.
+      with both colors and accuracy rings, used fixes solid and skipped or cut
+      fixes hollow, the estimate marker, the time control, and the everything
+      view.
+
+## Notes
+
+### Step 0: does the vendor serve location history? (2026-12-07, read-only research)
+
+Read the open-source client this module's provider follows, `pytile`
+(github.com/bachya/pytile, 2024.12.0, `pytile/tile.py`, its README and its
+tests). No call was made to the vendor.
+
+- **Yes, an endpoint exists.** `Tile.async_history(start, end)` sends
+  `GET tiles/location/history/{tile_uuid}` with query `aggregation=False`,
+  `start_ts` and `end_ts` in epoch milliseconds, on the same session cookie and
+  application headers as the tracker list. Nothing else is needed from a
+  client that can already list trackers.
+- **It is a paid feature.** The pytile README files it under "Getting Premium
+  Tile's History" and marks it "Tile Premium Required: Yes". So an ordinary
+  (free) account should not expect it to answer with data; what it answers
+  without a subscription is not documented in the client.
+- **Its shape is barely known.** The only fixture in pytile's tests is
+  `{"result": {"complete_history": "Y", "location_updates": []}}`: an empty
+  list, so the fields of one entry are not on record anywhere open. pytile
+  returns the raw dict and parses nothing.
+- No other maintained open-source Tile client turned up that does more with
+  it; Home Assistant's Tile integration uses pytile and does not call history.
+
+So using it would need a Premium subscription, one recorded call to learn an
+entry's shape, and an allowlist like the one for the tracker detail. The spec
+keeps it out of scope ("Vendor history endpoints are deliberately not used"),
+and nothing here changes that: the module's own log plus the estimate gives the
+scatter without it.
+

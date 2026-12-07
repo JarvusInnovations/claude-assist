@@ -50,6 +50,7 @@ interface ProviderTracker {
   providerTrackerId: string
   name: string
   kind: string | null
+  isReporter: boolean   // one of the owner's phones, not a tag; see "Whose phone reported it"
   lastFix: {
     at: Date            // the vendor's fix time, never the poll time
     latitude: number
@@ -182,8 +183,12 @@ poll.
   because the thing is moving. The body adds the distance from the anchor and
   the anchor's age.
 - **`missing: true`** on a tracker's entry marks a thing known to be gone. Every
-  new fix on it is announced at `interrupt`, whoever reported it and wherever it
-  is, in addition to any rule.
+  new fix on it is announced once at `interrupt`, whoever reported it and
+  wherever it is, and that is its only alert. A missing tracker raises no
+  `stale` and gets no reminders; `left-zone` and `stranger-ping` are not
+  evaluated for it. A condition of those rules already open when the flag is
+  seen is closed silently. The newest fix when the flag is first seen is the
+  baseline: only fixes after it are announced.
 - An open condition is **re-announced** after `remindHours` (default 24, 0 to
   disable) while it stays open, at `notice` priority whatever its first priority
   was. Interrupts are earned once.
@@ -204,7 +209,7 @@ Schema `trackers`.
 | --- | --- |
 | `trackers.trackers` | one row per `(provider, provider_tracker_id)`: name, kind, `first_seen_at`, `last_polled_at`, `missing_since`, the newest fix denormalized for cheap reads |
 | `trackers.fixes` | one row per distinct fix: `tracker_id`, `fix_at`, `latitude`, `longitude`, `accuracy_meters`, `reported_by`, `observed_at` (when we first saw it), `details JSONB` (the provider's allowlisted extras); unique on `(tracker_id, fix_at)` |
-| `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, and the fix that opened it |
+| `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, the fix that opened it, and `announced_fix_id`, the fix the last announcement was about. A `missing` flag is kept as a `missing` row here, open while the flag is set |
 | `trackers.provider_state` | one row per provider: the stable client id |
 | `trackers.own_reporters` | one row per `(provider, reporter_id)` seen on a reporting device's own fix, with the tracker it came from and `first_seen_at` |
 
@@ -224,6 +229,8 @@ package reads no environment itself.
 | `TRACKERS_POLL_MINUTES` | poll interval | 5 |
 | `TRACKERS_RULES_FILE` | path to the instance's rules file | unset |
 | `TRACKERS_DISABLE_SYNC` | keep the routes, stop the poll | false |
+| `TRACKERS_MAP_TILE_URL` | the street tile server for the admin map, a `{z}/{x}/{y}` URL template | OpenStreetMap's standard tile server |
+| `TRACKERS_MAP_TILE_ATTRIBUTION` | that server's attribution, shown on the map. Set it with the URL | OpenStreetMap's attribution |
 
 With no provider configured the module registers its routes, logs that it is
 off, and schedules nothing. With no rules file it polls and stores and raises
@@ -241,7 +248,10 @@ The rules file is instance data and lives outside this repository. An
     { "match": { "name": "EXAMPLE suitcase" }, "strangerPing": false },
     { "match": { "name": "EXAMPLE scooter" }, "missing": true }
   ],
-  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75 }
+  "defaults": {
+    "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75,
+    "clusterMeters": 150, "breakRun": 3
+  }
 }
 ```
 
@@ -256,7 +266,7 @@ Read-only, for the agent and the admin UI.
 
 - `GET /trackers`: every tracker with its newest fix, its age, that fix's
   `reporter_class`, its open conditions, and whether it is `watched` and
-  `is_reporter`.
+  `is_reporter`; plus `map`, the tile server's URL and attribution.
 - `GET /trackers/:id/fixes?since=&until=&limit=`: the log, newest first, each
   fix with its `reported_by`, its `reporter_class` (`own`, `other` or
   `unknown`) and `details`.
@@ -269,18 +279,35 @@ A thing that is not with its owner is found by strangers driving past, so its
 recent fixes scatter around it, stretched along the street it is on and the
 nearest cross street. One fix says little. The cluster says where it is.
 
-`GET /trackers/:id/estimate` answers from the **episode**: every fix since the
-newest own fix, or since `since` when given, capped at the newest 500.
+`GET /trackers/:id/estimate` answers from the **episode**, found by walking back
+from the newest fix over the newest 500 (since `since`, when given):
 
-- The estimate is the weighted geometric median of the episode's fixes. A fix's
+1. The cluster starts with the newest fix.
+2. A fix **fits** when its distance from the cluster's center (the weighted
+   geometric median of the fixes kept so far) is at most
+   `max(clusterMeters, 3 × its accuracy)`. A fix with no accuracy earns no
+   allowance and must lie within `clusterMeters`.
+3. A fix that does not fit is **skipped** as a stray, and the walk goes on.
+4. `breakRun` consecutive non-fitting fixes end the walk. They and everything
+   older are **cut**: nothing at or before them is used.
+5. An own fix always ends the walk: it is used if it fits. When the newest fix
+   is itself own, the estimate is that fix alone: the owner's phone was beside
+   it.
+
+`clusterMeters` (default 150) and `breakRun` (default 3) are set in the rules
+file's `defaults` or per tracker. So two clusters well apart in time give the
+newer one, and an old resting place does not pull on a new one.
+
+- The estimate is the weighted geometric median of the fixes used. A fix's
   weight is `1 / max(accuracy, 10)^2`, so a tight fix counts for more and no
   single fix dominates. The median, not the mean, so one far-off fix does not
   drag it.
-- It returns the point, the number of fixes used, the radius that holds half of
-  them, the episode's start and the newest fix time.
-- With an own fix newer than every other fix, the estimate is that fix: the
-  owner's phone was beside it.
-- Fewer than three fixes gives the newest fix and says so (`basis: "newest"`).
+- It returns the point, `basis`, the radius that holds half of the fixes used,
+  `episode_start` (the oldest fix used or skipped), the newest fix time, the
+  counts `used` and `skipped`, and the ids of each (`used_fix_ids`,
+  `skipped_fix_ids`). Every other fix in the window was cut.
+- Fewer than three fixes used gives the newest fix and says so
+  (`basis: "newest"`). An own newest fix says `basis: "own"`.
 
 ## The map screen
 
@@ -291,13 +318,15 @@ at a time and the scatter is the information.
   shows the name, the newest fix's age, who reported it, and open conditions.
 - Picking a tracker draws its episode on a street map: one dot per fix, own and
   other in two colors, a ring for each fix's accuracy, and older fixes fainter.
+  Fixes the estimate used are drawn solid; skipped and cut fixes are hollow.
   The estimate is drawn as its own marker with its half-radius.
 - A time control widens or narrows the window: this episode, 24 hours, 7 days,
   30 days, all. Hovering or tapping a dot gives its time, accuracy and class.
 - An "everything" view puts each watched tracker's estimate on one map.
 - It reads only the routes above. It works on a phone screen.
-- Street tiles come from a public tile server, named in one config value, and
-  the page shows that server's attribution.
+- Street tiles come from a public tile server, named in config with its
+  attribution (`TRACKERS_MAP_TILE_URL`, `TRACKERS_MAP_TILE_ATTRIBUTION`), and
+  the page shows that attribution.
 
 ## Out of scope
 
