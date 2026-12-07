@@ -26,8 +26,11 @@
  * detail call fails the whole listing: dropping one tracker would make the
  * poller mark it missing, which is a fact the vendor did not give us.
  *
- * The vendor's `is_lost` and battery-ish fields ride along in `raw` and are
- * never read here.
+ * The vendor payload never leaves this file. A fix carries `reportedBy` (the
+ * last state's `client_uuid`) and `details`, built from the explicit allowlist
+ * below; every other key, `auth_key`, `owner_user_uuid`, `serial_number` and
+ * the image links included, is dropped. The vendor's lost and battery fields
+ * ride along in `details` and are never read by a rule.
  */
 
 import type { FastifyBaseLogger } from 'fastify';
@@ -300,29 +303,51 @@ export function mapTile(body: unknown, requestedId: string): ProviderTracker {
     providerTrackerId: uuid,
     name,
     kind,
-    lastFix: readFix(result.last_tile_state),
-    raw: stripSecrets(result),
+    lastFix: readFix(result.last_tile_state, result),
   };
 }
 
 /**
- * Keys that are secrets, never stored. A tracker's detail carries `auth_key`,
- * a per-tracker secret; it must not reach `raw` (and so the database).
+ * The `details` allowlist (specs/modules/trackers.md, "The first provider").
+ * Keys are stored flat, under the vendor's own names. A key not named here is
+ * dropped, so a new vendor field is stored only after someone adds it. The
+ * migration that trimmed the old stored payloads (002) carries the same list.
  */
-const SECRET_KEYS = new Set(['auth_key']);
+export const TILE_STATE_DETAIL_KEYS = [
+  'owned',
+  'connection_state',
+  'lost_timestamp',
+  'battery_level',
+  'altitude',
+  'v_accuracy',
+  'raw_h_accuracy',
+  'speed',
+  'speed_accuracy',
+  'course',
+  'course_accuracy',
+  'advertised_rssi',
+  'client_rssi',
+  'discovery_timestamp',
+  'connection_event_timestamp',
+  'last_owner_update',
+] as const;
 
-/** A deep copy of `value` with every SECRET_KEYS entry removed, at any depth. */
-export function stripSecrets(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripSecrets);
-  if (typeof value !== 'object' || value === null) return value;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (!SECRET_KEYS.has(k)) out[k] = stripSecrets(v);
+/** Allowlisted keys read from the tracker itself rather than its last state. */
+export const TILE_TRACKER_DETAIL_KEYS = ['battery_status'] as const;
+
+/**
+ * Copy the allowlisted keys that carry a value, as the vendor gave it. An
+ * absent or null key is left out, so `details` never holds a null (migration
+ * 002 trims old payloads the same way).
+ */
+function pick(source: Record<string, unknown>, keys: readonly string[], into: Record<string, unknown>): void {
+  for (const key of keys) {
+    const value = source[key];
+    if (value !== undefined && value !== null) into[key] = value;
   }
-  return out;
 }
 
-function readFix(state: unknown): ProviderFix | null {
+function readFix(state: unknown, tile: Record<string, unknown>): ProviderFix | null {
   if (state === undefined || state === null) return null;
   const s = readObject(state);
   if (!s) throw contract('tile detail: last_tile_state is not an object');
@@ -333,11 +358,17 @@ function readFix(state: unknown): ProviderFix | null {
     throw contract('tile detail: last_tile_state has no usable latitude/longitude');
   }
   const acc = s.h_accuracy;
+  const reporter = s.client_uuid;
+  const details: Record<string, unknown> = {};
+  pick(s, TILE_STATE_DETAIL_KEYS, details);
+  pick(tile, TILE_TRACKER_DETAIL_KEYS, details);
   return {
     at,
     latitude,
     longitude,
     accuracyMeters: typeof acc === 'number' && Number.isFinite(acc) && acc >= 0 ? acc : null,
+    reportedBy: typeof reporter === 'string' && reporter !== '' ? reporter : null,
+    details,
   };
 }
 

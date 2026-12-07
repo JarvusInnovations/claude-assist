@@ -28,8 +28,16 @@ function tracker(id: string, fixHours: number | null, over: Partial<ProviderTrac
     name: `EXAMPLE ${id}`,
     kind: 'TILE',
     lastFix:
-      fixHours === null ? null : { at: at(fixHours), latitude: 0, longitude: 0, accuracyMeters: 20 },
-    raw: { tile_uuid: id },
+      fixHours === null
+        ? null
+        : {
+            at: at(fixHours),
+            latitude: 0,
+            longitude: 0,
+            accuracyMeters: 20,
+            reportedBy: `fake-reporter-${id}`,
+            details: { owned: true },
+          },
     ...over,
   };
 }
@@ -100,13 +108,15 @@ describe('TrackerPoller', () => {
     expect(store.trackers[0]!.last_fix_at).toEqual(at(0.5));
   });
 
-  it('stores the vendor fix time, not the poll time, and the raw payload', async () => {
+  it('stores the vendor fix time, not the poll time, with the reporter and details', async () => {
     const { store, provider, poller } = setup();
     provider.next = [tracker('a', -3)];
     await poller.pollOnce(at(0));
     expect(store.fixes[0]!.fix_at).toEqual(at(-3));
     expect(store.fixes[0]!.observed_at).toEqual(at(0));
-    expect(store.fixes[0]!.raw).toEqual({ tile_uuid: 'a' });
+    expect(store.fixes[0]!.reported_by).toBe('fake-reporter-a');
+    expect(store.fixes[0]!.details).toEqual({ owned: true });
+    expect(store.trackers[0]!.last_reported_by).toBe('fake-reporter-a');
   });
 
   it('a tracker with no state is stored without a fix', async () => {

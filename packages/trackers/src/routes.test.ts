@@ -13,7 +13,18 @@ async function seeded() {
   const bike = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-1', name: 'EXAMPLE bike', kind: 'TILE' }, T0);
   await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-2', name: 'EXAMPLE keys', kind: 'TILE' }, T0);
   for (const h of [0, 1, 2]) {
-    await store.insertFix(bike.id, { at: new Date(T0.getTime() + h * HOUR), latitude: 0.001 * h, longitude: 0, accuracyMeters: 30 }, {}, T0);
+    await store.insertFix(
+      bike.id,
+      {
+        at: new Date(T0.getTime() + h * HOUR),
+        latitude: 0.001 * h,
+        longitude: 0,
+        accuracyMeters: 30,
+        reportedBy: h === 1 ? null : `fake-reporter-${h}`,
+        details: { owned: h !== 1, client_rssi: -60 - h },
+      },
+      T0
+    );
   }
   await store.openCondition({ trackerId: bike.id, rule: 'stale', priority: 'notice', openedAt: T0, openedFixId: null });
   const app = Fastify();
@@ -29,7 +40,13 @@ describe('routes', () => {
     const body = res.json();
     expect(body.count).toBe(2);
     const bike = body.trackers.find((t: { name: string }) => t.name === 'EXAMPLE bike');
-    expect(bike.last_fix).toMatchObject({ latitude: 0.002, accuracy_meters: 30, age_seconds: 3600 });
+    expect(bike.last_fix).toMatchObject({
+      latitude: 0.002,
+      accuracy_meters: 30,
+      reported_by: 'fake-reporter-2',
+      age_seconds: 3600,
+    });
+    expect(JSON.stringify(body)).not.toContain('"raw"');
     expect(bike.open_conditions).toHaveLength(1);
     const keys = body.trackers.find((t: { name: string }) => t.name === 'EXAMPLE keys');
     expect(keys.last_fix).toBeNull();
@@ -38,9 +55,15 @@ describe('routes', () => {
   it('GET /trackers/:id/fixes returns the log newest first, with since/until/limit', async () => {
     const { app, bike } = await seeded();
     const all = (await app.inject({ method: 'GET', url: `/trackers/${bike.id}/fixes` })).json();
-    // The stored vendor payload is never served.
-    for (const f of all.fixes) expect('raw' in f).toBe(false);
     expect(all.fixes.map((f: { latitude: number }) => f.latitude)).toEqual([0.002, 0.001, 0]);
+    // Each fix carries its reporter (null when the vendor gave none) and details.
+    expect(all.fixes.map((f: { reported_by: string | null }) => f.reported_by)).toEqual([
+      'fake-reporter-2',
+      null,
+      'fake-reporter-0',
+    ]);
+    expect(all.fixes[0].details).toEqual({ owned: true, client_rssi: -62 });
+    for (const f of all.fixes) expect('raw' in f).toBe(false);
 
     const windowed = (
       await app.inject({

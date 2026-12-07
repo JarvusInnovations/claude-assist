@@ -2,10 +2,12 @@
  * Trackers routes — read-only, for the agent and the admin UI.
  *
  *   GET /trackers                          every tracker, its newest fix and age, open conditions
- *   GET /trackers/:id/fixes?since=&until=&limit=   the log, newest first
+ *   GET /trackers/:id/fixes?since=&until=&limit=   the log, newest first, each fix
+ *                                          with its reported_by and allowlisted details
  *   GET /trackers/conditions?open=true     open (and, without the flag, recent) conditions
  *
- * None of them returns a fix's `raw` vendor payload.
+ * The module never holds the vendor payload, so there is nothing to strip here:
+ * a fix carries only the named fields its provider handed over.
  */
 
 import type { FastifyPluginAsync } from 'fastify';
@@ -28,6 +30,7 @@ function newestFix(t: TrackerRow, now: Date) {
     latitude: t.last_latitude,
     longitude: t.last_longitude,
     accuracy_meters: t.last_accuracy_meters,
+    reported_by: t.last_reported_by,
     age_seconds: Math.max(0, Math.round((now.getTime() - t.last_fix_at.getTime()) / 1000)),
     map_url: mapUrl({ latitude: t.last_latitude, longitude: t.last_longitude }),
   };
@@ -134,9 +137,7 @@ export const registerTrackerRoutes: FastifyPluginAsync<TrackerRoutesConfig> = as
         ...(until ? { until } : {}),
         limit,
       });
-      // The vendor payload (`raw`) stays in the database; it is never served.
-      const served = fixes.map(({ raw: _raw, ...fix }) => fix);
-      return { tracker_id: tracker.id, name: tracker.name, fixes: served, count: served.length };
+      return { tracker_id: tracker.id, name: tracker.name, fixes, count: fixes.length };
     }
   );
 };
