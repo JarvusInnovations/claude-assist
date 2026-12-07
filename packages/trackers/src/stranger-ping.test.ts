@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { NotifyInput } from '@jarvus/claude-assist-core';
-import { ConditionEngine } from './conditions.js';
+import { ConditionEngine, componentMedian } from './conditions.js';
 import { MemoryTrackerStore } from './memory-store.js';
 import { parseRules } from './rules-file.js';
 import { at, north, silentLog } from './test-helpers.js';
@@ -65,11 +65,12 @@ describe('stranger-ping', () => {
     expect(sent[0]!.body).toContain('90 m from its anchor, the last own fix, 2h old.');
   });
 
-  it('the anchor is the newest own fix, not an older one', async () => {
+  it('the anchor follows the newest own fixes, not an older one', async () => {
     const { fix, run, pings } = await setup();
     await fix(0, 0, OWN);
     await fix(1, 1000, OWN); // the owner carried it 1 km
-    await fix(2, 1040, STRANGER); // 40 m from the newest own fix
+    await fix(1.5, 1000, OWN); // and its phone reported it there again
+    await fix(2, 1040, STRANGER); // 40 m from the median of the own fixes
     await run(2);
     expect(pings()).toHaveLength(0);
   });
@@ -161,6 +162,115 @@ describe('stranger-ping', () => {
     await run(1);
     expect(pings()).toHaveLength(0);
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('stranger-ping anchor: the median of recent own fixes', () => {
+  /** Five own fixes at 0 m, then one stray own fix 100 m north as the newest. */
+  async function strayed(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<string, number> = {}) {
+    const s = await setup(entry, defaults);
+    for (let h = 0; h < 5; h++) await s.fix(h, 0, OWN);
+    await s.fix(5, 100, OWN); // the owner's phone reported it from its own stale spot
+    await s.run(5);
+    await s.fix(6, -30, STRANGER); // 30 m from where the tracker sits, 130 m from the stray
+    await s.run(6);
+    return s;
+  }
+
+  it('one stray own fix does not move the anchor: a stranger 30 m from the cluster opens nothing', async () => {
+    const { sent, pings } = await strayed();
+    expect(pings()).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('anchorFixes: 1 is the old rule: the stray is the anchor and the stranger opens it', async () => {
+    const perTracker = await strayed({ anchorFixes: 1 });
+    expect(perTracker.pings()).toHaveLength(1);
+    expect(perTracker.sent[0]!.title).toBe('EXAMPLE bag: another phone reported it 130 m from its anchor');
+    expect(perTracker.sent[0]!.body).toContain('130 m from its anchor, the last own fix, 1h old.');
+
+    const viaDefaults = await strayed({}, { anchorFixes: 1 });
+    expect(viaDefaults.pings()).toHaveLength(1);
+  });
+
+  it('a real move: the newest five own fixes far away carry the anchor with them', async () => {
+    const { sent, fix, run, pings } = await setup();
+    for (let h = 0; h < 5; h++) await fix(h, 0, OWN);
+    for (let h = 5; h < 10; h++) await fix(h, 5000, OWN); // the owner took it 5 km away
+    await run(9);
+    await fix(10, 5300, STRANGER); // 300 m from where it now sits
+    await run(10);
+    expect(pings()).toHaveLength(1);
+    expect(sent[0]!.title).toBe('EXAMPLE bag: another phone reported it 300 m from its anchor');
+    // The anchor's age is the newest own fix's.
+    expect(sent[0]!.body).toContain('300 m from its anchor, the median of the last 5 own fixes, 1h old.');
+  });
+
+  it('with fewer own fixes than anchorFixes it uses the ones there are', async () => {
+    // One own fix: that fix.
+    const one = await setup();
+    await one.fix(0, 0, OWN);
+    await one.fix(1, 80, STRANGER);
+    await one.run(1);
+    expect(one.sent[0]!.body).toContain('80 m from its anchor, the last own fix, 1h old.');
+
+    // Two: the mean of the two (an even count averages the middle pair).
+    const two = await setup();
+    await two.fix(0, 0, OWN);
+    await two.fix(1, 200, OWN);
+    await two.fix(2, 150, STRANGER); // 50 m from the anchor at 100 m: nothing
+    await two.run(2);
+    expect(two.pings()).toHaveLength(0);
+    await two.fix(3, 300, STRANGER);
+    await two.run(3);
+    expect(two.sent[0]!.body).toContain('200 m from its anchor, the median of the last 2 own fixes, 2h old.');
+
+    // Four, out of order in time: sorted 0, 100, 300, 1000, so the anchor is at 200 m.
+    const four = await setup();
+    await four.fix(0, 300, OWN);
+    await four.fix(1, 1000, OWN);
+    await four.fix(2, 0, OWN);
+    await four.fix(3, 100, OWN);
+    await four.fix(4, 500, STRANGER);
+    await four.run(4);
+    expect(four.sent[0]!.body).toContain('300 m from its anchor, the median of the last 4 own fixes, 1h old.');
+  });
+
+  it('uses only the newest anchorFixes own fixes', async () => {
+    const { fix, run, pings } = await setup({ anchorFixes: 3 });
+    for (let h = 0; h < 5; h++) await fix(h, 0, OWN); // older, out of the window
+    for (let h = 5; h < 8; h++) await fix(h, 1000, OWN);
+    await fix(8, 1040, STRANGER); // 40 m from the newest three
+    await run(8);
+    expect(pings()).toHaveLength(0);
+  });
+});
+
+describe('componentMedian', () => {
+  it('takes each component on its own; an odd count is the middle value', () => {
+    expect(componentMedian([
+      { latitude: 3, longitude: -1 },
+      { latitude: 1, longitude: 7 },
+      { latitude: 2, longitude: 4 },
+    ])).toEqual({ latitude: 2, longitude: 4 });
+  });
+
+  it('an even count is the mean of the two middle values', () => {
+    expect(componentMedian([
+      { latitude: 10, longitude: 30 },
+      { latitude: 1, longitude: -5 },
+      { latitude: 3, longitude: 20 },
+      { latitude: 2, longitude: 10 },
+    ])).toEqual({ latitude: 2.5, longitude: 15 });
+    expect(componentMedian([
+      { latitude: 0, longitude: 0 },
+      { latitude: 4, longitude: -2 },
+    ])).toEqual({ latitude: 2, longitude: -1 });
+  });
+
+  it('one point is itself, none is null', () => {
+    expect(componentMedian([{ latitude: 1.5, longitude: -2.5 }])).toEqual({ latitude: 1.5, longitude: -2.5 });
+    expect(componentMedian([])).toBeNull();
   });
 });
 
