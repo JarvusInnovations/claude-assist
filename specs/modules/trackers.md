@@ -17,9 +17,9 @@ one fix it shows may be the only evidence left. A log the instance owns answers
 both problems: the history is there whether or not the vendor sells one, and the
 absence of a new fix is a fact the instance can alert on.
 
-Vendor history endpoints are deliberately not used, even where a subscription
-offers one. Their window is short, their shape is undocumented, and a log built
-from our own polls needs neither.
+The log never depends on a vendor's history endpoint: its window is short and
+its shape is undocumented. Where an account has one, the module uses it only to
+fill in fixes the poll did not see. See "Filling gaps from vendor history".
 
 ## What a fix is, and what it is not
 
@@ -153,6 +153,46 @@ answers the vendor actually gave.
 A tracker the vendor stops listing is kept, marked `missing_since`, and treated
 by the rules as returning no state.
 
+## Filling gaps from vendor history
+
+The poll sees one fix per tracker per pass. A tracker pinged three times inside
+one interval loses two of them, and nothing before the module was installed is
+there at all. Some vendors keep a short history of every fix. When the account
+has it, a second task brings those fixes into the log.
+
+- It is an optional provider method,
+  `listHistory(providerTrackerId, from, to): Promise<ProviderFix[]>`. A provider
+  without it is skipped. A provider whose account lacks the feature raises
+  `unavailable` and the task logs it once per run.
+- One scheduler task, `trackers:history`, every `historyHours` (default 6, 0
+  turns it off), for **watched trackers only**, `missing` ones included.
+- Each tracker keeps `history_synced_through`. A run asks from an hour before
+  that time up to now. A tracker with none asks for the last 30 days, which is
+  the backfill: the first run after the feature is turned on.
+- The provider asks in windows of 3 days and halves a window that comes back at
+  the vendor's cap, so no fix is lost to truncation. It sorts and removes
+  duplicate times.
+- A history fix is inserted only when its time is new for that tracker. A fix
+  the poll already stored is kept as it is, with its reporter.
+- A stored fix says where it came from: `source` is `poll` or `history`.
+- **A history fix has no reporter.** It is `unknown` by class, with empty
+  `details`. So it never opens, closes or re-announces a `stranger-ping`, and it
+  is never an anchor.
+- **History raises nothing.** The history task evaluates no rules and sends no
+  notification. A history fix older than the tracker's newest fix does not
+  change the denormalized newest fix. One that is newer does, and the next poll
+  evaluates rules as usual.
+- A failed run writes what it had fetched for the trackers that finished, moves
+  only their cursors, and does not touch the poll or its heartbeat. The history
+  task has its own heartbeat.
+- The estimate and the map use history fixes like any other. An own-phone visit
+  that only history saw is not known to be own, so it does not end an episode.
+
+For Tile the call is the location history for one tracker over a time range. It
+needs the vendor's paid plan, keeps about 30 days, and returns at most 10,000
+fixes for one request, dropping the oldest. Each entry has a time, a position
+and an accuracy, and nothing else.
+
 ## Rules and alerts
 
 Rules are evaluated per tracker after each successful poll. Each rule is a
@@ -208,7 +248,7 @@ Schema `trackers`.
 | Table | Holds |
 | --- | --- |
 | `trackers.trackers` | one row per `(provider, provider_tracker_id)`: name, kind, `first_seen_at`, `last_polled_at`, `missing_since`, the newest fix denormalized for cheap reads |
-| `trackers.fixes` | one row per distinct fix: `tracker_id`, `fix_at`, `latitude`, `longitude`, `accuracy_meters`, `reported_by`, `observed_at` (when we first saw it), `details JSONB` (the provider's allowlisted extras); unique on `(tracker_id, fix_at)` |
+| `trackers.fixes` | one row per distinct fix: `tracker_id`, `fix_at`, `latitude`, `longitude`, `accuracy_meters`, `reported_by`, `source` (`poll` or `history`), `observed_at` (when we first saw it), `details JSONB` (the provider's allowlisted extras); unique on `(tracker_id, fix_at)` |
 | `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, the fix that opened it, and `announced_fix_id`, the fix the last announcement was about. A `missing` flag is kept as a `missing` row here, open while the flag is set |
 | `trackers.provider_state` | one row per provider: the stable client id |
 | `trackers.own_reporters` | one row per `(provider, reporter_id)` seen on a reporting device's own fix, with the tracker it came from and `first_seen_at` |
@@ -227,6 +267,7 @@ package reads no environment itself.
 | --- | --- | --- |
 | `TRACKERS_TILE_EMAIL`, `TRACKERS_TILE_PASSWORD` | the vendor account. Both or the provider is off | unset |
 | `TRACKERS_POLL_MINUTES` | poll interval | 5 |
+| `TRACKERS_HISTORY_HOURS` | how often to fill gaps from vendor history; 0 is off | 6 |
 | `TRACKERS_RULES_FILE` | path to the instance's rules file | unset |
 | `TRACKERS_DISABLE_SYNC` | keep the routes, stop the poll | false |
 | `TRACKERS_MAP_TILE_URL` | the street tile server for the admin map, a `{z}/{x}/{y}` URL template | OpenStreetMap's standard tile server |
@@ -330,7 +371,7 @@ at a time and the scatter is the information.
 
 ## Out of scope
 
-- The vendor's history endpoint, ringing a tracker, marking one lost.
+- Ringing a tracker, marking one lost.
 - Guessing a cause. The module reports quiet and movement, not theft.
 - A local Bluetooth presence listener. It is the better signal for "is it still
   at home" and is the reason the provider seam exists. It gets its own spec.
