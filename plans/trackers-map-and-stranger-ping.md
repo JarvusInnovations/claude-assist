@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-stored-fields]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 288
 ---
 
 # Plan: Trackers tell own fixes from strangers', alarm on a stranger's ping, and draw the scatter
@@ -40,29 +41,29 @@ exists and what it would take, and writes the answer under Notes.
 
 ## Validation
 
-- [ ] `bun test` passes with no live database and no network.
-- [ ] Own reporters: a reporting device's fix teaches its reporter id; a fix
+- [x] `bun test` passes with no live database and no network.
+- [x] Own reporters: a reporting device's fix teaches its reporter id; a fix
       stored earlier with that id then reads as `own`; no reporter reads as
       `unknown`.
-- [ ] `stranger-ping`: opens on an other fix beyond `jitterMeters` from the
+- [x] `stranger-ping`: opens on an other fix beyond `jitterMeters` from the
       newest own fix and not within it; uses the oldest stored fix when there is
       no own fix; closes on an own fix; re-announces at `interrupt` only when a
       later other fix is beyond `jitterMeters` from the one last announced; is
       silent with `strangerPing: false`.
-- [ ] `missing`: each new fix is announced once at `interrupt`.
-- [ ] `missing` silences the rest: no `stale` opens for a missing tracker, a
+- [x] `missing`: each new fix is announced once at `interrupt`.
+- [x] `missing` silences the rest: no `stale` opens for a missing tracker, a
       `stale` already open closes without a notice, and neither `left-zone`
       nor `stranger-ping` is evaluated for it.
-- [ ] Estimate: a scatter with one far outlier lands near the cluster; fewer
+- [x] Estimate: a scatter with one far outlier lands near the cluster; fewer
       than three fixes returns the newest with `basis: "newest"`; an own fix
       newer than the rest is the estimate.
-- [ ] Episode walk: a single stray is skipped; three misses in a row end the
+- [x] Episode walk: a single stray is skipped; three misses in a row end the
       walk and older fixes are unused; an own fix ends the walk; two clusters
       well apart in time give the newer one. The route returns `used`,
       `skipped` and the ids of each.
-- [ ] Migration `003` runs on a database that already holds fixes and fills
+- [x] Migration `003` runs on a database that already holds fixes and fills
       `own_reporters` from them.
-- [ ] The Trackers screen builds, and was looked at in a browser against seeded
+- [x] The Trackers screen builds, and was looked at in a browser against seeded
       data at a phone width and a desktop width: list, one tracker's scatter
       with both colors and accuracy rings, used fixes solid and skipped or cut
       fixes hollow, the estimate marker, the time control, and the everything
@@ -98,3 +99,19 @@ keeps it out of scope ("Vendor history endpoints are deliberately not used"),
 and nothing here changes that: the module's own log plus the estimate gives the
 scatter without it.
 
+
+### How the boxes were proven
+
+- `bun test`: `packages/trackers` (the integration files skip without
+  `TRACKERS_TEST_DATABASE_URL`) and `apps/admin`, run as CI runs them.
+- Own reporters: `src/own-reporters.test.ts`; Tile's `PHONE` mapping in
+  `src/providers/tile.test.ts`.
+- `stranger-ping` and `missing`: `src/stranger-ping.test.ts`.
+- Estimate and the episode walk: `src/estimate.test.ts`, and the route in
+  `src/routes.test.ts`.
+- Migration 003: `src/migration-003.integration.test.ts`, run against a
+  throwaway Postgres 18 container (10,000 fixes, about 150 ms).
+- The screen: built, then viewed in a headless browser at 390 px and 1440 px
+  over invented `EXAMPLE` data around 0,0, served by the real routes over the
+  in-memory store. The view logic is tested in
+  `apps/admin/src/lib/trackers-view.test.ts`.
