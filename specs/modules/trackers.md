@@ -129,6 +129,25 @@ module tells them apart.
   has a different one, and **unknown** when it has none. This is computed when
   read, so a fix stored before its reporter was learned is classed correctly
   later.
+- An own fix is **weak trailing** when the owner's phone was walking away from
+  the tracker as it heard it. A fix's position is the phone's, and a weak signal
+  means the phone was far from the tracker, up to about 100 meters, while the
+  fix still carries the phone's small accuracy radius. So when the owner leaves
+  a tracker where it is, the phone's last faint report puts the tracker where
+  the owner went. An own fix is weak trailing when all of these hold:
+  - its `advertised_rssi` (in `details`, a negative whole number of dBm) is a
+    number, and at or below `weakRssi` (default -88);
+  - among the up to three own fixes just before it in time that carry a numeric
+    `advertised_rssi` and are no more than `weakWindowMinutes` (default 30)
+    older, at least one is stronger than it by `weakDropDb` (default 10) or more.
+
+  An own fix with no numeric `advertised_rssi` (a history fix never has one) is
+  never weak trailing. Neither is a weak own fix with no such earlier own fix,
+  or one that follows fixes as weak as itself: then it may be all there is to
+  go on. `ignoreWeakOwnFixes` (default true) turns the whole behavior off; it
+  and the three thresholds are set in the rules file's `defaults` or per
+  tracker. A weak trailing own fix is still an own fix everywhere else: it
+  closes `stranger-ping` and counts for `stale` like any other.
 
 ## The poll
 
@@ -228,8 +247,13 @@ poll.
   own fix. The median is there because an owner's phone sometimes reports the
   tracker from a stale location of its own: one stray own fix must not move the
   anchor, or the next ordinary stranger's ping beside the tracker's real spot
-  raises a false alarm. A tracker with no own fix on record uses its oldest fix
-  stored by the poll. The test is plain distance, `distance > jitterMeters`, with
+  raises a false alarm. For the same reason a **weak trailing** own fix (see
+  "Whose phone reported it") is left out: the anchor is taken over the newest
+  `anchorFixes` own fixes that are not weak trailing, each judged against the
+  own fixes before it. The median alone does not cover this when the weak fix is
+  the newest and `anchorFixes` is small. If leaving them out would leave no own
+  fix at all, the anchor uses the newest `anchorFixes` own fixes as they are. A
+  tracker with no own fix on record uses its oldest fix stored by the poll. The test is plain distance, `distance > jitterMeters`, with
   no allowance for accuracy: the default is tight (75 meters) on purpose, and a
   false alarm is preferred to a missed one. It is on for every watched tracker
   unless its entry says `"strangerPing": false`, and `jitterMeters` and
@@ -308,7 +332,9 @@ The rules file is instance data and lives outside this repository. An
   ],
   "defaults": {
     "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75,
-    "anchorFixes": 5, "clusterMeters": 150, "breakRun": 3
+    "anchorFixes": 5, "clusterMeters": 150, "breakRun": 3,
+    "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10,
+    "weakWindowMinutes": 30
   }
 }
 ```
@@ -351,10 +377,18 @@ from the newest fix over the newest 500 (since `since`, when given):
 5. An own fix always ends the walk: it is used if it fits. When the newest fix
    is itself own, the estimate is that fix alone: the owner's phone was beside
    it.
+6. A **weak trailing** own fix (see "Whose phone reported it"), judged against
+   the own fixes in the same window, is skipped like a stray, whether it fits or
+   not, and the walk goes on. It neither ends the walk nor starts it: when the
+   newest fix is weak trailing, the cluster starts with the newest fix that is
+   not. It does not count toward `breakRun`; a weak trailing fix among strays
+   that reach `breakRun` is cut with them. Off when `ignoreWeakOwnFixes` is
+   false.
 
 `clusterMeters` (default 150) and `breakRun` (default 3) are set in the rules
-file's `defaults` or per tracker. So two clusters well apart in time give the
-newer one, and an old resting place does not pull on a new one.
+file's `defaults` or per tracker, and so are the weak trailing settings. So two
+clusters well apart in time give the newer one, and an old resting place does
+not pull on a new one.
 
 - The estimate is the weighted geometric median of the fixes used. A fix's
   weight is `1 / max(accuracy, 10)^2`, so a tight fix counts for more and no
@@ -363,9 +397,14 @@ newer one, and an old resting place does not pull on a new one.
 - It returns the point, `basis`, the radius that holds half of the fixes used,
   `episode_start` (the oldest fix used or skipped), the newest fix time, the
   counts `used` and `skipped`, and the ids of each (`used_fix_ids`,
-  `skipped_fix_ids`). Every other fix in the window was cut.
+  `skipped_fix_ids`). Every other fix in the window was cut. `weak_fix_ids`
+  lists the skipped fixes that were skipped as weak trailing own fixes; each
+  is also in `skipped_fix_ids`. The newest fix time stays the newest fix in
+  the window, even when that fix was skipped as weak trailing.
 - Fewer than three fixes used gives the newest fix and says so
-  (`basis: "newest"`). An own newest fix says `basis: "own"`.
+  (`basis: "newest"`). An own newest fix says `basis: "own"`. Here the newest
+  fix is the one the walk started from, which is past any weak trailing own
+  fixes newer than it.
 
 ## The map screen
 
