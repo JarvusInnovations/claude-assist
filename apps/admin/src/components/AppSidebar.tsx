@@ -24,6 +24,7 @@ import {
   Zap,
   Tags,
   FileText,
+  MapPin,
 } from "lucide-react";
 
 const navItems = [
@@ -36,6 +37,7 @@ const navItems = [
   { path: "/briefing", label: "Briefing", icon: CalendarClock },
   { path: "/urgency", label: "Slack Urgency", icon: Zap },
   { path: "/classification", label: "Classification", icon: Tags },
+  { path: "/trackers", label: "Trackers", icon: MapPin },
   { path: "/accounts", label: "Accounts", icon: Users },
   { path: "/emails", label: "Emails", icon: Mail },
   { path: "/sessions", label: "Sessions", icon: ScrollText },
