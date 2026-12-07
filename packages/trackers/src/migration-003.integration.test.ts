@@ -89,7 +89,7 @@ maybeDescribe('migration 003 on a database that already holds fixes', () => {
     const rows = await sql<{ reporter_id: string; tracker_id: string; first_seen_at: Date }[]>`
       SELECT reporter_id, tracker_id, first_seen_at FROM trackers.own_reporters ORDER BY reporter_id
     `;
-    expect(rows).toEqual([
+    expect([...rows]).toEqual([
       { reporter_id: 'fake-reporter-phone', tracker_id: phone, first_seen_at: at(1) },
       { reporter_id: 'fake-reporter-tablet', tracker_id: tablet, first_seen_at: at(4) },
     ]);
