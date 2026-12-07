@@ -102,9 +102,10 @@ email and password, and the tracker list with last state.
   `lost_timestamp`, `battery_level`, `altitude`, `v_accuracy`, `raw_h_accuracy`,
   `speed`, `speed_accuracy`, `course`, `course_accuracy`, `advertised_rssi`,
   `client_rssi`, `discovery_timestamp`, `connection_event_timestamp` and
-  `last_owner_update`, plus the tracker's own `battery_status`. Everything else
-  in the payload is dropped, including `auth_key`, `owner_user_uuid`,
-  `serial_number` and the image links.
+  `last_owner_update`, plus the tracker's own `battery_status`. Keys are flat,
+  under the vendor's names, and a listed key the vendor omits or sends as null
+  is left out. Everything else in the payload is dropped, including `auth_key`,
+  `owner_user_uuid`, `serial_number` and the image links.
 - The vendor's `lost` and battery fields are stored in `details` and **never used
   in a rule**: `lost` reads true whenever the vendor omits state, and battery
   values have been wrong for years.
