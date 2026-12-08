@@ -15,7 +15,7 @@
 import type { FastifyInstance } from 'fastify';
 import type postgres from 'postgres';
 import { createPlugin, type LocationPluginConfig, type PluginOptions } from '@jarvus/claude-assist-core';
-import { FcmRequester, readServiceAccountKey } from './fcm.js';
+import { FcmRequester, loadServiceAccountKey } from './fcm.js';
 import { registerLocationRoutes } from './routes.js';
 import { DEFAULT_REQUEST_SECONDS, LocationModule } from './service.js';
 import { PgLocationStore } from './store.js';
@@ -34,7 +34,7 @@ export default createPlugin('location', async (fastify: FastifyInstance, options
   const requesters: LocationRequester[] = [];
   if (config.fcmServiceAccountFile) {
     try {
-      requesters.push(new FcmRequester(readServiceAccountKey(config.fcmServiceAccountFile)));
+      requesters.push(new FcmRequester(loadServiceAccountKey(config.fcmServiceAccountFile)));
     } catch (err) {
       fastify.log.error(
         { error: (err as Error).message },
@@ -72,7 +72,9 @@ export {
   fcmMessage,
   isUnregisteredBody,
   readServiceAccountKey,
+  loadServiceAccountKey,
   signAssertion,
+  FCM_TIMEOUT_MS,
   type FetchLike,
   type ServiceAccountKey,
 } from './fcm.js';

@@ -247,6 +247,29 @@ describe('boot', () => {
     await server.close();
   });
 
+  it('with a key that cannot sign: boots with no requester and says so', async () => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'location-boot-'));
+    const keyFile = join(dir, 'key.json');
+    await writeFile(
+      keyFile,
+      JSON.stringify({ project_id: 'example-project', client_email: 'sender@example.com', private_key: 'not a key' })
+    );
+    const lines: Array<{ msg: string; requesters?: string[] }> = [];
+    const server = Fastify({
+      logger: { level: 'info', stream: { write: (s: string) => void lines.push(JSON.parse(s)) } },
+    });
+    server.decorate('sql', new Proxy(() => {}, { apply: () => { throw new Error('no database in this test'); } }) as never);
+    await server.register(locationPlugin, { locationConfig: { fcmServiceAccountFile: keyFile } });
+    await server.ready();
+    expect(lines.some((l) => l.msg.includes('key file is unusable'))).toBe(true);
+    expect(lines.find((l) => l.msg === 'Location module loaded')!.requesters).toEqual([]);
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('with an unreadable key file: boots and says the key file is unusable', async () => {
     const lines: Array<{ msg: string }> = [];
     const server = Fastify({

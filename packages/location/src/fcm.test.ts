@@ -8,7 +8,7 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FCM_SCOPE, FcmRequester, readServiceAccountKey, type FetchLike } from './fcm.js';
+import { FCM_SCOPE, FcmRequester, loadServiceAccountKey, readServiceAccountKey, type FetchLike } from './fcm.js';
 import { isUnregistered } from './types.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -106,6 +106,61 @@ describe('FcmRequester', () => {
     expect(isUnregistered(err)).toBe(false);
     expect(err.message).toBe('fcm: send failed with HTTP 503 UNAVAILABLE');
     expect(err.message).not.toContain('fake-');
+  });
+
+  it('both calls carry a timeout: a hung send fails instead of hanging', async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const fetchImpl: FetchLike = async (url, init = {}) => {
+      signals.push(init.signal);
+      if (url === KEY.token_uri) return Response.json({ access_token: 'fake-access', expires_in: 3600 });
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+      });
+    };
+    const err = await new FcmRequester(KEY, fetchImpl, () => NOW, 50).request('fake-device-token', 'r', 60).catch((e) => e);
+    expect(signals).toHaveLength(2);
+    expect(signals.every((sig) => sig instanceof AbortSignal)).toBe(true);
+    expect(isUnregistered(err)).toBe(false);
+    expect(err.message).toBe('fcm: send failed (TimeoutError)');
+  });
+
+  it('parallel sends share one token exchange', async () => {
+    let exchanges = 0;
+    const fetchImpl: FetchLike = async (url) => {
+      if (url === KEY.token_uri) {
+        exchanges++;
+        await new Promise((r) => setTimeout(r, 20));
+        return Response.json({ access_token: 'fake-access', expires_in: 3600 });
+      }
+      return Response.json({});
+    };
+    const r = new FcmRequester(KEY, fetchImpl, () => NOW);
+    await Promise.all([r.request('fake-token-a', 'r1', 60), r.request('fake-token-b', 'r2', 60), r.request('fake-token-c', 'r3', 60)]);
+    expect(exchanges).toBe(1);
+  });
+
+  it('INVALID_ARGUMENT and SENDER_ID_MISMATCH are recorded errors, not a dead token', async () => {
+    for (const [status, code] of [[400, 'INVALID_ARGUMENT'], [403, 'SENDER_ID_MISMATCH']] as const) {
+      const { fetchImpl } = stubFetch(() =>
+        Response.json({ error: { code: status, status: code, details: [{ errorCode: code }] } }, { status })
+      );
+      const err = await new FcmRequester(KEY, fetchImpl, () => NOW).request('fake-device-token', 'r', 60).catch((e) => e);
+      expect(isUnregistered(err)).toBe(false);
+    }
+  });
+
+  it('loadServiceAccountKey signs once, so a key that cannot sign is refused at boot', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'location-key-'));
+    try {
+      const good = join(dir, 'key.json');
+      await writeFile(good, JSON.stringify(KEY));
+      expect(loadServiceAccountKey(good)).toEqual(KEY);
+      const broken = join(dir, 'broken.json');
+      await writeFile(broken, JSON.stringify({ ...KEY, private_key: 'not a key' }));
+      expect(() => loadServiceAccountKey(broken)).toThrow('cannot sign');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('readServiceAccountKey reads the fields it needs and refuses a key without them', async () => {

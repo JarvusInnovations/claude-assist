@@ -10,7 +10,15 @@
  * key (RS256, node:crypto) is exchanged at the key's token URI for an access
  * token, which is cached until shortly before it expires. A send answered
  * with the FCM error code `UNREGISTERED` means the token is dead and throws
- * `unregistered`; anything else throws `failed`.
+ * `unregistered`; anything else throws `failed`. `INVALID_ARGUMENT` and
+ * `SENDER_ID_MISMATCH` stay recorded errors: the FCM docs give the first
+ * causes other than the token, and the second means this sender is not the
+ * one the token belongs to, which a wrong key file would cause on every
+ * device at once.
+ *
+ * Every call has a timeout, so a hung connection cannot hold a request (or a
+ * caller waiting on it) for longer than `timeoutMs`. Parallel sends share one
+ * in-flight token exchange.
  *
  * Neither the token nor the key appears in an error message or a log line.
  */
@@ -27,6 +35,8 @@ const FCM_ENDPOINT = 'https://fcm.googleapis.com/v1/projects';
 const ASSERTION_SECONDS = 3600;
 /** Refresh the access token this long before it expires. */
 const REFRESH_EARLY_MS = 60_000;
+/** The longest one HTTP call to Google may take. */
+export const FCM_TIMEOUT_MS = 10_000;
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -99,14 +109,30 @@ export function isUnregisteredBody(body: unknown): boolean {
   return details.some((d) => (d as { errorCode?: unknown })?.errorCode === 'UNREGISTERED');
 }
 
+/**
+ * Read a key file and prove it can sign, so a broken key is found at boot
+ * rather than on the first request. Throws a message that names no secret.
+ */
+export function loadServiceAccountKey(path: string, nowMs = Date.now()): ServiceAccountKey {
+  const key = readServiceAccountKey(path);
+  try {
+    signAssertion(key, nowMs);
+  } catch {
+    throw new Error('the service account key file has a private_key that cannot sign');
+  }
+  return key;
+}
+
 export class FcmRequester implements LocationRequester {
   readonly kind = FCM_KIND;
   private accessToken: { value: string; expiresAtMs: number } | null = null;
+  private exchanging: Promise<string> | null = null;
 
   constructor(
     private readonly key: ServiceAccountKey,
     private readonly fetchImpl: FetchLike = fetch,
-    private readonly nowMs: () => number = Date.now
+    private readonly nowMs: () => number = Date.now,
+    private readonly timeoutMs: number = FCM_TIMEOUT_MS
   ) {}
 
   async request(token: string, requestId: string, ttlSeconds: number): Promise<void> {
@@ -117,6 +143,7 @@ export class FcmRequester implements LocationRequester {
         method: 'POST',
         headers: { authorization: `Bearer ${access}`, 'content-type': 'application/json' },
         body: JSON.stringify(fcmMessage(token, requestId, ttlSeconds)),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
       throw new LocationRequesterError('failed', `fcm: send failed (${(err as Error).name})`, { cause: err });
@@ -139,9 +166,20 @@ export class FcmRequester implements LocationRequester {
     );
   }
 
-  private async token(): Promise<string> {
+  private token(): Promise<string> {
     const now = this.nowMs();
-    if (this.accessToken && now < this.accessToken.expiresAtMs - REFRESH_EARLY_MS) return this.accessToken.value;
+    if (this.accessToken && now < this.accessToken.expiresAtMs - REFRESH_EARLY_MS) {
+      return Promise.resolve(this.accessToken.value);
+    }
+    if (!this.exchanging) {
+      this.exchanging = this.exchange(now).finally(() => {
+        this.exchanging = null;
+      });
+    }
+    return this.exchanging;
+  }
+
+  private async exchange(now: number): Promise<string> {
     let res: Response;
     try {
       res = await this.fetchImpl(this.key.token_uri ?? DEFAULT_TOKEN_URI, {
@@ -151,6 +189,7 @@ export class FcmRequester implements LocationRequester {
           grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
           assertion: signAssertion(this.key, now),
         }).toString(),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
       throw new LocationRequesterError('failed', `fcm: token exchange failed (${(err as Error).name})`, { cause: err });
