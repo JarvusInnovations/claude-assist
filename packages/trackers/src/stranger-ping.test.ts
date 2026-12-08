@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'bun:test';
 import type { NotifyInput } from '@jarvus/claude-assist-core';
-import { ANCHOR_FETCH_CAP, ConditionEngine, anchorFetchCount, componentMedian, pickAnchorFixes } from './conditions.js';
+import {
+  ANCHOR_FETCH_CAP,
+  ConditionEngine,
+  anchorFetchCount,
+  componentMedian,
+  isBackAtAnchor,
+  pickAnchorFixes,
+} from './conditions.js';
 import { MemoryTrackerStore } from './memory-store.js';
+import { TrackerPoller } from './poller.js';
 import { parseRules } from './rules-file.js';
+import { haversineMeters } from './rules.js';
 import { at, north, silentLog } from './test-helpers.js';
-import type { FixRow, Rules, TrackerRuleEntry } from './types.js';
+import type { FixRow, ProviderTracker, Rules, TrackerRuleEntry } from './types.js';
 
 const OWN = 'fake-own-phone';
 const STRANGER = 'fake-stranger-phone';
@@ -43,7 +52,7 @@ async function setup(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<str
     );
   const run = async (hours: number, r = rules) => engine.evaluate(await store.listTrackers(), r, at(hours));
   const pings = () => store.conditions.filter((c) => c.rule === 'stranger-ping');
-  return { store, sent, fix, historyFix, run, pings, tag };
+  return { store, sent, fix, historyFix, run, pings, tag, rules, engine };
 }
 
 describe('stranger-ping', () => {
@@ -436,6 +445,216 @@ describe('stranger-ping and history fixes', () => {
     expect((await store.getTracker(tag.id))!.last_reported_by).toBe(STRANGER);
     await run(2);
     expect(pings()).toHaveLength(1);
+  });
+});
+
+describe('stranger-ping closes when later fixes are back at the anchor', () => {
+  /** Own fix at 0 m, then a stranger 500 m off opens it (announced). */
+  async function opened(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<string, number> = {}) {
+    const s = await setup(entry, defaults);
+    await s.fix(0, 0, OWN);
+    await s.fix(1, 500, STRANGER);
+    await s.run(1);
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent).toHaveLength(1);
+    return s;
+  }
+
+  it('two other fixes in a row within jitterMeters of the anchor close it, with one notice', async () => {
+    const { sent, fix, run, pings } = await opened();
+    await fix(2, 20, STRANGER);
+    await run(2);
+    expect(pings()[0]!.closed_at).toBeNull();
+    // Unchanged: 480 m from the fix last announced, so it is announced as a move.
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ priority: 'interrupt', title: 'EXAMPLE bag: reported again, moved, 20 m from its anchor' });
+    await fix(3, 30, STRANGER);
+    await run(3);
+    expect(pings()[0]!.closed_at).toEqual(at(3));
+    expect(sent).toHaveLength(3);
+    expect(sent.filter((x) => x.priority === 'notice')).toHaveLength(1);
+    expect(sent[2]).toMatchObject({
+      priority: 'notice',
+      title: 'EXAMPLE bag: reported back within 75 m of its anchor by another phone',
+    });
+    expect(sent[2]!.body).toContain('Rule: stranger-ping.');
+    expect(sent[2]!.body).toContain('The last 2 polled fixes are within 75 m of its anchor, the last own fix, 3h old.');
+    await run(4);
+    expect(sent).toHaveLength(3);
+  });
+
+  it('closes without a notice when the open was never announced', async () => {
+    const s = await setup();
+    // An engine with no notifier opens it unannounced.
+    const quiet = new ConditionEngine(s.store, null, silentLog);
+    await s.fix(0, 0, OWN);
+    await s.fix(1, 500, STRANGER);
+    await quiet.evaluate(await s.store.listTrackers(), s.rules, at(1));
+    expect(s.pings()).toHaveLength(1);
+    expect(s.pings()[0]!.announced_at).toBeNull();
+    await s.fix(2, 20, STRANGER);
+    await s.fix(3, 30, STRANGER);
+    await quiet.evaluate(await s.store.listTrackers(), s.rules, at(3));
+    expect(s.pings()[0]!.closed_at).toEqual(at(3));
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it('one other fix within jitter is not enough with the default closeFixes: 2, and is with closeFixes: 1', async () => {
+    const two = await opened();
+    await two.fix(2, 20, STRANGER);
+    await two.run(2);
+    await two.run(5);
+    expect(two.pings()[0]!.closed_at).toBeNull();
+
+    const one = await opened({ closeFixes: 1 });
+    await one.fix(2, 20, STRANGER);
+    await one.run(2);
+    expect(one.pings()[0]!.closed_at).toEqual(at(2));
+    expect(one.sent.at(-1)!.body).toContain('The last polled fix is within 75 m of its anchor');
+
+    const viaDefaults = await opened({}, { closeFixes: 1 });
+    await viaDefaults.fix(2, 20, STRANGER);
+    await viaDefaults.run(2);
+    expect(viaDefaults.pings()[0]!.closed_at).toEqual(at(2));
+  });
+
+  it('an other fix beyond jitter breaks the run', async () => {
+    const { fix, run, pings } = await opened();
+    await fix(2, 20, STRANGER);
+    await run(2);
+    await fix(3, 200, STRANGER); // beyond jitter of the anchor
+    await run(3);
+    await fix(4, 10, STRANGER); // within, but the one before it is not
+    await run(4);
+    expect(pings()[0]!.closed_at).toBeNull();
+    await fix(5, 15, STRANGER); // now two in a row
+    await run(5);
+    expect(pings()[0]!.closed_at).toEqual(at(5));
+  });
+
+  it('a fix with no reporter breaks the run', async () => {
+    const { fix, run, pings } = await opened();
+    await fix(2, 20, STRANGER);
+    await fix(3, 0, null);
+    await run(3);
+    await fix(4, 10, STRANGER);
+    await run(4);
+    expect(pings()[0]!.closed_at).toBeNull();
+  });
+
+  it('history fixes between the qualifying fixes neither count nor break the run', async () => {
+    const { fix, historyFix, run, pings, sent } = await opened();
+    await fix(2, 20, STRANGER);
+    await run(2);
+    await historyFix(2.5, 4000); // far off, but from history
+    await run(2.5);
+    expect(pings()[0]!.closed_at).toBeNull();
+    await historyFix(2.7, 0); // at the anchor, but from history: does not count
+    await run(2.7);
+    expect(pings()[0]!.closed_at).toBeNull();
+    await fix(3, 30, STRANGER);
+    await historyFix(3.5, 4000); // the newest fix is from history again
+    await run(3.5);
+    expect(pings()[0]!.closed_at).toEqual(at(3.5));
+    expect(sent.at(-1)!.title).toBe('EXAMPLE bag: reported back within 75 m of its anchor by another phone');
+  });
+
+  it('after it closes, a new outlying other fix opens a new one', async () => {
+    const { fix, run, pings, sent } = await opened();
+    await fix(2, 20, STRANGER);
+    await fix(3, 30, STRANGER);
+    await run(3);
+    expect(pings()[0]!.closed_at).toEqual(at(3));
+    await fix(4, 600, STRANGER);
+    await run(4);
+    expect(pings()).toHaveLength(2);
+    expect(pings()[1]!.closed_at).toBeNull();
+    expect(sent.at(-1)).toMatchObject({
+      priority: 'interrupt',
+      title: 'EXAMPLE bag: another phone reported it 600 m from its anchor',
+    });
+  });
+
+  it('jitterMeters is the distance test for closing too', async () => {
+    const { fix, run, pings } = await opened({ jitterMeters: 40 });
+    await fix(2, 50, STRANGER);
+    await fix(3, 30, STRANGER);
+    await run(3);
+    expect(pings()[0]!.closed_at).toBeNull(); // 50 m is beyond 40
+    await fix(4, 35, STRANGER);
+    await run(4);
+    expect(pings()[0]!.closed_at).toEqual(at(4));
+  });
+
+  it('isBackAtAnchor: an own fix inside the run counts as within; the newest must be other', () => {
+    const anchor = { latitude: 0, longitude: 0 };
+    const f = (meters: number, by: string | null) => ({ latitude: north(meters), longitude: 0, reported_by: by }) as FixRow;
+    const classOf = (x: FixRow) => (x.reported_by === OWN ? 'own' : x.reported_by === null ? 'unknown' : 'other');
+    expect(isBackAtAnchor([f(10, STRANGER), f(900, OWN)], classOf, anchor, 75, 2)).toBe(true);
+    expect(isBackAtAnchor([f(900, OWN), f(10, STRANGER)], classOf, anchor, 75, 2)).toBe(false); // newest must be other
+    expect(isBackAtAnchor([f(10, STRANGER)], classOf, anchor, 75, 2)).toBe(false); // too few
+    expect(isBackAtAnchor([f(10, STRANGER), f(10, null)], classOf, anchor, 75, 2)).toBe(false);
+    const edge = f(74, STRANGER);
+    const exact = haversineMeters(edge, anchor);
+    expect(isBackAtAnchor([edge], classOf, anchor, exact, 1)).toBe(true); // at jitterMeters is within
+    expect(isBackAtAnchor([edge], classOf, anchor, exact - 0.01, 1)).toBe(false);
+  });
+
+  it('a condition already open when the rule first runs closes on the first poll, with no new fix', async () => {
+    const s = await setup();
+    // Seed the store as an older version left it: fixes on record, and an
+    // announced stranger-ping still open although the newest fixes are back.
+    await s.fix(0, 0, OWN);
+    await s.fix(1, 500, STRANGER);
+    await s.fix(2, 20, STRANGER);
+    const newest = await s.fix(3, 30, STRANGER);
+    const tag = (await s.store.getTracker(s.tag.id))!;
+    const opening = s.store.fixes.find((f) => f.fix_at.getTime() === at(1).getTime())!;
+    const seeded = await s.store.openCondition({
+      trackerId: tag.id,
+      rule: 'stranger-ping',
+      priority: 'interrupt',
+      openedAt: at(1),
+      openedFixId: opening.id,
+    });
+    await s.store.markAnnounced(seeded.id, at(1), opening.id);
+    expect(newest).not.toBeNull();
+
+    // A restart: a fresh engine and poller over the same store. The vendor
+    // reports the fix already stored, so the poll stores nothing new.
+    const sent: NotifyInput[] = [];
+    const engine = new ConditionEngine(s.store, { send: async (i) => void sent.push(i) }, silentLog);
+    const tagAnswer: ProviderTracker = {
+      providerTrackerId: 'tag',
+      name: 'EXAMPLE bag',
+      kind: 'TILE',
+      isReporter: false,
+      lastFix: { at: at(3), latitude: north(30), longitude: 0, accuracyMeters: 500, reportedBy: STRANGER, details: {} },
+    };
+    const phoneAnswer: ProviderTracker = {
+      providerTrackerId: 'phone',
+      name: 'EXAMPLE phone',
+      kind: 'PHONE',
+      isReporter: true,
+      lastFix: null,
+    };
+    const poller = new TrackerPoller(
+      [{ id: 'tile', listTrackers: async () => [phoneAnswer, tagAnswer] }],
+      s.store,
+      engine,
+      { current: async () => s.rules },
+      async () => {},
+      silentLog
+    );
+    const result = await poller.pollOnce(at(3.1));
+    expect(result).toMatchObject({ ok: true, newFixes: 0 });
+    expect(s.pings()).toHaveLength(1);
+    expect(s.pings()[0]!.closed_at).toEqual(at(3.1));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      priority: 'notice',
+      title: 'EXAMPLE bag: reported back within 75 m of its anchor by another phone',
+    });
   });
 });
 

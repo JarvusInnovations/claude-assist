@@ -84,6 +84,12 @@ export interface TrackerStore extends ClientIdStore {
    * is given or none matches.
    */
   newestFixesFrom(trackerId: string, reporterIds: string[], limit: number): Promise<FixRow[]>;
+  /**
+   * The tracker's newest `limit` fixes stored by the poll (`source: poll`),
+   * newest first: the run that closes an open stranger-ping when it is back at
+   * its anchor. History fixes are skipped.
+   */
+  newestPolledFixes(trackerId: string, limit: number): Promise<FixRow[]>;
 
   /**
    * Remember a reporter id seen on a reporting device's own fix. Idempotent on
@@ -332,6 +338,16 @@ export class PgTrackerStore implements TrackerStore {
     const rows = await this.sql<FixRow[]>`
       SELECT * FROM trackers.fixes
       WHERE tracker_id = ${trackerId} AND reported_by = ANY(${reporterIds}::text[])
+      ORDER BY fix_at DESC LIMIT ${limit}
+    `;
+    return rows.map(toFixRow);
+  }
+
+  async newestPolledFixes(trackerId: string, limit: number): Promise<FixRow[]> {
+    if (limit < 1) return [];
+    const rows = await this.sql<FixRow[]>`
+      SELECT * FROM trackers.fixes
+      WHERE tracker_id = ${trackerId} AND source = 'poll'
       ORDER BY fix_at DESC LIMIT ${limit}
     `;
     return rows.map(toFixRow);

@@ -290,6 +290,18 @@ describe('rules file', () => {
     }
   });
 
+  it('closeFixes takes a whole number of at least 1, in defaults and in a tracker entry', () => {
+    expect(parseRules({}).defaults.closeFixes).toBe(2);
+    expect(parseRules({ defaults: { closeFixes: 1 } }).defaults.closeFixes).toBe(1);
+    expect(parseRules({ defaults: { closeFixes: 4 } }).defaults.closeFixes).toBe(4);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, closeFixes: 3 }] }).trackers[0]).toMatchObject({ closeFixes: 3 });
+    expect(parseRules({ trackers: [{ match: { name: 'x' } }] }).trackers[0]!.closeFixes).toBeUndefined();
+    for (const bad of [0, -1, -5, 2.5, 0.5, '2', null, true, [2], { n: 2 }, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => parseRules({ defaults: { closeFixes: bad } })).toThrow(RulesFileError);
+      expect(() => parseRules({ trackers: [{ match: { name: 'x' }, closeFixes: bad }] })).toThrow(RulesFileError);
+    }
+  });
+
   it('the weak trailing settings default, and are set in defaults and in a tracker entry', () => {
     expect(parseRules({}).defaults).toMatchObject({
       ignoreWeakOwnFixes: true,
@@ -333,6 +345,7 @@ describe('rules file', () => {
       staleHours: 24,
       jitterMeters: 75,
       anchorFixes: 5,
+      closeFixes: 2,
       clusterMeters: 150,
       breakRun: 3,
       ignoreWeakOwnFixes: true,

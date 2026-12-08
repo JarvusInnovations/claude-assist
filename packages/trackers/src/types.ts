@@ -170,6 +170,8 @@ export interface TrackerRuleEntry {
   jitterMeters?: number;
   /** stranger-ping anchor: the median of this many newest own fixes; falls back to defaults.anchorFixes. */
   anchorFixes?: number;
+  /** stranger-ping close: this many newest polled fixes back within jitterMeters of the anchor; falls back to defaults.closeFixes. */
+  closeFixes?: number;
   /** A thing known to be gone: every new fix is announced at interrupt. */
   missing?: boolean;
   /** Estimate: a fix fits the cluster within max(clusterMeters, 3 x accuracy). */
@@ -192,6 +194,7 @@ export interface RulesDefaults {
   staleHours: number;
   jitterMeters: number;
   anchorFixes: number;
+  closeFixes: number;
   clusterMeters: number;
   breakRun: number;
   ignoreWeakOwnFixes: boolean;
@@ -212,6 +215,7 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   staleHours: 24,
   jitterMeters: 75,
   anchorFixes: 5,
+  closeFixes: 2,
   clusterMeters: 150,
   breakRun: 3,
   ignoreWeakOwnFixes: true,
