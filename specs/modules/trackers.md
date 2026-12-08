@@ -198,8 +198,8 @@ has it, a second task brings those fixes into the log.
   carries the reporter a `stranger-ping` needs.
 - A stored fix says where it came from: `source` is `poll` or `history`.
 - **A history fix has no reporter.** It is `unknown` by class, with empty
-  `details`. So it never opens, closes or re-announces a `stranger-ping`, and it
-  is never an anchor.
+  `details`. So it never opens, closes or re-announces a `stranger-ping`, it is
+  skipped when counting the fixes that close one, and it is never an anchor.
 - **History raises nothing.** The history task evaluates no rules and sends no
   notification. A history fix older than the tracker's newest fix does not
   change the denormalized newest fix. One that is newer does, and the next poll
@@ -229,7 +229,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes) | an **own** fix arrives | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within `jitterMeters` of the anchor | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -262,6 +262,22 @@ poll.
   at `interrupt`, because the thing is moving. The body adds the distance from
   the anchor and the anchor's age, which is the age of the newest own fix it was
   built from.
+- An open **`stranger-ping`** also closes when later fixes put the tracker back
+  where it was left. One outlying other fix can open it, and without this it
+  would stay open until an own phone next heard the tracker, however many other
+  phones reported it back at its anchor in between. It closes when the newest
+  `closeFixes` fixes stored by the poll (default 2, a whole number of at least
+  1, set per tracker or in `defaults`) are each within `jitterMeters` of the
+  current anchor, each has a reporter, and the newest of them is an other fix.
+  An own fix in that run counts as within. History fixes are skipped:
+  they neither count toward the run nor break it. Requiring more than one fix
+  keeps a single report near the anchor from closing an alarm the next report
+  would reopen. The test runs on every evaluation of a tracker with an open
+  `stranger-ping`, not only when a fix arrives, so a condition already open is
+  closed by the next poll once its newest fixes qualify. The close is an
+  ordinary close: one `notice` if the open had been announced, saying that
+  another phone reported it back within `jitterMeters` of its anchor. After it
+  closes, a later other fix beyond `jitterMeters` opens a new one as usual.
 - **`missing: true`** on a tracker's entry marks a thing known to be gone. Every
   new fix on it is announced once at `interrupt`, whoever reported it and
   wherever it is, and that is its only alert. A missing tracker raises no
@@ -332,7 +348,7 @@ The rules file is instance data and lives outside this repository. An
   ],
   "defaults": {
     "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75,
-    "anchorFixes": 5, "clusterMeters": 150, "breakRun": 3,
+    "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3,
     "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10,
     "weakWindowMinutes": 30
   }
