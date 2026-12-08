@@ -186,6 +186,49 @@ describe('requests', () => {
     expect(m.store.requests).toHaveLength(0);
   });
 
+  it('a replayed position that names a request still answers it, and is emitted once then', async () => {
+    const m = await withDevices();
+    // A cached fix: the app already sent it as a periodic position.
+    const periodic = await report(m, PHONE_A, T0);
+    const [a] = (await m.location.request('agent')).filter((r) => r.device_id === PHONE_A);
+    const seen: LocationPosition[] = [];
+    m.location.on('position', (p) => void seen.push(p));
+    const replay = await report(m, PHONE_A, T0, { trigger: 'request', request_id: a!.id });
+    expect(replay!.created).toBe(false);
+    expect((await m.location.requests([a!.id]))[0]).toMatchObject({ status: 'answered', position_id: periodic!.position.id });
+    expect(seen.map((p) => [p.id, p.request_id])).toEqual([[periodic!.position.id, a!.id]]);
+    // Replayed again: already answered, nothing more is emitted.
+    await report(m, PHONE_A, T0, { trigger: 'request', request_id: a!.id });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('position(id) reads one stored position', async () => {
+    const m = await withDevices();
+    const stored = await report(m, PHONE_A, T0);
+    expect((await m.location.position(stored!.position.id))!.at).toEqual(T0);
+    expect(await m.location.position('00000000-0000-4000-8000-0000000000ff')).toBeNull();
+    expect(await m.location.position('not-a-uuid')).toBeNull();
+  });
+
+  it('waitForAnswers does not miss an answer stored while it reads the requests', async () => {
+    const m = await withDevices();
+    const [r] = (await m.location.request('agent')).filter((x) => x.device_id === PHONE_A);
+    const read = m.store.getRequests.bind(m.store);
+    let first = true;
+    m.store.getRequests = async (ids) => {
+      const rows = await read(ids);
+      if (first) {
+        first = false;
+        // Answered after the rows were read, before the listener would have been added.
+        await report(m, PHONE_A, m.clock.now(), { trigger: 'request', request_id: r!.id });
+      }
+      return rows;
+    };
+    const started = Date.now();
+    await m.location.waitForAnswers([r!.id], 5_000);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it('waitForAnswers resolves on the last answer, without waiting out the timer', async () => {
     const m = await withDevices();
     const asked = await m.location.request('agent');

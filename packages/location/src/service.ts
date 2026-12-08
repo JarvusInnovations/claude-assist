@@ -24,7 +24,7 @@ import type {
   LocationRequest,
   LocationService,
 } from '@jarvus/claude-assist-core';
-import type { LocationStore, PositionQuery, RequestQuery } from './store.js';
+import { isUuid, type LocationStore, type PositionQuery, type RequestQuery } from './store.js';
 import {
   isUnregistered,
   type DeviceInput,
@@ -130,14 +130,23 @@ export class LocationModule implements LocationService {
     if (!device || device.retired_at !== null) return null;
     const receivedAt = this.now();
     const { position, created } = await this.store.insertPosition(input, receivedAt);
-    if (created && position.request_id) {
-      const answered = await this.store.answerRequest(position.request_id, position.device_id, position.id, receivedAt);
-      if (!answered) {
+    // The request the body names. On a replay too: the stored position may be
+    // an earlier copy (a cached fix whose `at` equals a stored periodic one),
+    // or the module may have stopped between the insert and the answer.
+    let newlyAnswered = false;
+    if (input.request_id) {
+      const [before] = await this.store.getRequests([input.request_id]);
+      if (before && before.device_id === position.device_id) {
+        await this.store.answerRequest(before.id, position.device_id, position.id, receivedAt);
+        newlyAnswered = before.answered_at === null;
+      } else {
         this.log.warn({ device: position.device_id }, 'Location: a position named a request that is not this device’s');
       }
     }
+    // The event carries the request it answers, as the body named it.
     const out = toPosition(position);
-    if (created) this.emit(out);
+    const emitted = input.request_id && !out.request_id ? { ...out, request_id: input.request_id } : out;
+    if (created || newlyAnswered) this.emit(emitted);
     return { position: out, created };
   }
 
@@ -148,6 +157,12 @@ export class LocationModule implements LocationService {
 
   async latest(deviceId: string): Promise<LocationPosition | null> {
     const row = await this.store.latestPosition(deviceId);
+    return row ? toPosition(row) : null;
+  }
+
+  async position(id: string): Promise<LocationPosition | null> {
+    if (!isUuid(id)) return null;
+    const row = await this.store.getPosition(id);
     return row ? toPosition(row) : null;
   }
 
@@ -249,22 +264,21 @@ export class LocationModule implements LocationService {
   async waitForAnswers(ids: string[], ms: number): Promise<void> {
     if (ids.length === 0 || ms <= 0) return;
     const open = new Set(ids);
-    for (const r of await this.store.getRequests(ids)) if (r.answered_at) open.delete(r.id);
-    if (open.size === 0) return;
-    await new Promise<void>((resolve) => {
-      let off: () => void = () => {};
-      const timer = setTimeout(() => {
-        off();
-        resolve();
-      }, ms);
-      off = this.on('position', (p) => {
-        if (p.request_id && open.delete(p.request_id) && open.size === 0) {
-          clearTimeout(timer);
-          off();
-          resolve();
-        }
-      });
+    let done: () => void = () => {};
+    const finished = new Promise<void>((resolve) => (done = resolve));
+    // Listen before reading the requests, so an answer stored in between is not missed.
+    const off = this.on('position', (p) => {
+      if (p.request_id && open.delete(p.request_id) && open.size === 0) done();
     });
+    const timer = setTimeout(() => done(), ms);
+    try {
+      for (const r of await this.store.getRequests(ids)) if (r.answered_at) open.delete(r.id);
+      if (open.size === 0) done();
+      await finished;
+    } finally {
+      clearTimeout(timer);
+      off();
+    }
   }
 }
 

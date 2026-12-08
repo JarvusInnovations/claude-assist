@@ -79,6 +79,8 @@ export interface LocationService {
   nearest(deviceId: string, at: Date, withinSeconds: number): Promise<LocationPosition | null>;
   /** Its newest position. */
   latest(deviceId: string): Promise<LocationPosition | null>;
+  /** One stored position by id (e.g. a request's `position_id`), or null. */
+  position(id: string): Promise<LocationPosition | null>;
   /**
    * Ask every registered device that has push for a position now: one request
    * per device, joining a request already pending for that device.
