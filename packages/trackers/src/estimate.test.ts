@@ -129,3 +129,89 @@ describe('estimateLocation: the walk back', () => {
     expect(e.episode_start).toEqual(at(10));
   });
 });
+
+describe('estimateLocation: weak trailing own fixes', () => {
+  const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 };
+  const ON = { ...SETTINGS, weak: WEAK };
+  const OFF = { ...SETTINGS, weak: { ...WEAK, ignoreWeakOwnFixes: false } };
+  /** An own fix `n` meters north at hour `h` with an advertised_rssi. */
+  const own = (h: number, n: number, rssi: number): EstimateFix => ({
+    ...fix(h, n, 0, 10, 'own'),
+    details: { advertised_rssi: rssi },
+  });
+
+  it('a weak trailing own fix away from the cluster is skipped; off, it ends the walk', () => {
+    const strong = own(5, 0, -60); // the owner beside it
+    const weak = own(5.25, 200, -93); // fifteen minutes later, walking away
+    const others = [fix(8, 0), fix(7, 10), fix(6, -10)];
+    const all = [...others, weak, strong];
+
+    const on = estimateLocation(all, ON);
+    expect(on.skipped_fix_ids).toEqual([weak.id]);
+    expect(on.weak_fix_ids).toEqual([weak.id]);
+    expect(on.used_fix_ids.sort()).toEqual(ids([...others, strong]));
+    expect(on.basis).toBe('median');
+    expect(metersFromOrigin(on)).toBeLessThan(15);
+
+    const off = estimateLocation(all, OFF);
+    expect(off.skipped_fix_ids).not.toContain(weak.id);
+    expect(off.used_fix_ids).not.toContain(weak.id); // an own fix that does not fit ends the walk
+    expect(off.used).toBe(3);
+    expect(off.weak_fix_ids).toEqual([]);
+
+    // No weak settings at all is off.
+    expect(estimateLocation(all, SETTINGS).skipped_fix_ids).not.toContain(weak.id);
+  });
+
+  it('a weak trailing own fix as the newest does not start the walk', () => {
+    const strong = own(5, 0, -60);
+    const others = [fix(5.3, 0), fix(5.2, 10), fix(5.1, -10)];
+    const weak = own(5.4, 200, -93);
+    const all = [weak, ...others, strong];
+
+    const on = estimateLocation(all, ON);
+    expect(on.basis).toBe('median');
+    expect(on.skipped_fix_ids).toEqual([weak.id]);
+    expect(on.weak_fix_ids).toEqual([weak.id]);
+    expect(on.used).toBe(4);
+    expect(on.newest_fix_at).toEqual(at(5.4)); // still the newest fix in the window
+    expect(on.episode_start).toEqual(at(5));
+
+    const off = estimateLocation(all, OFF);
+    expect(off).toMatchObject({ basis: 'own', used: 1, skipped: 0, latitude: weak.latitude });
+  });
+
+  it('a weak trailing own fix newest, with fewer than three others, answers the newest one that is not', () => {
+    const strong = own(5, 0, -60);
+    const weak = own(5.2, 200, -93);
+    const e = estimateLocation([weak, fix(5.1, 20), strong], ON);
+    expect(e).toMatchObject({ basis: 'newest', used: 2, skipped: 1, latitude: north(20) });
+  });
+
+  it('does not count toward breakRun, and is cut with strays that reach it', () => {
+    const others = [fix(10, 0), fix(9, 10), fix(8, -10)];
+    const strays = [fix(7.9, 2000), fix(7.8, 2100)];
+    const strongFar = own(7.5, 2000, -60);
+    const weak = own(7.7, 2100, -93);
+
+    // Two strays and a weak fix, then a fit: the weak fix did not make it three.
+    const fits = fix(7.6, 5);
+    const e = estimateLocation([...others, ...strays, weak, fits, strongFar], ON);
+    expect(e.used_fix_ids.sort()).toEqual(ids([...others, fits]));
+    expect(e.skipped_fix_ids.sort()).toEqual(ids([...strays, weak]));
+    expect(e.weak_fix_ids).toEqual([weak.id]);
+
+    // Two strays, the weak fix, and a third stray: all cut, the weak fix too.
+    const e2 = estimateLocation([...others, ...strays, weak, fix(7.6, 2000), strongFar], ON);
+    expect(e2.used_fix_ids.sort()).toEqual(ids(others));
+    expect(e2.skipped).toBe(0);
+    expect(e2.weak_fix_ids).toEqual([]);
+  });
+
+  it('own fixes with no rssi are never skipped as weak', () => {
+    const plain = fix(5.25, 200, 0, 10, 'own');
+    const e = estimateLocation([fix(8, 0), fix(7, 10), fix(6, -10), plain, own(5, 0, -60)], ON);
+    expect(e.skipped_fix_ids).not.toContain(plain.id);
+    expect(e.used).toBe(3);
+  });
+});

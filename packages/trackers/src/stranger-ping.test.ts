@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import type { NotifyInput } from '@jarvus/claude-assist-core';
-import { ConditionEngine, componentMedian } from './conditions.js';
+import { ANCHOR_FETCH_CAP, ConditionEngine, anchorFetchCount, componentMedian, pickAnchorFixes } from './conditions.js';
 import { MemoryTrackerStore } from './memory-store.js';
 import { parseRules } from './rules-file.js';
 import { at, north, silentLog } from './test-helpers.js';
-import type { Rules, TrackerRuleEntry } from './types.js';
+import type { FixRow, Rules, TrackerRuleEntry } from './types.js';
 
 const OWN = 'fake-own-phone';
 const STRANGER = 'fake-stranger-phone';
@@ -243,6 +243,111 @@ describe('stranger-ping anchor: the median of recent own fixes', () => {
     await fix(8, 1040, STRANGER); // 40 m from the newest three
     await run(8);
     expect(pings()).toHaveLength(0);
+  });
+});
+
+describe('stranger-ping anchor: weak trailing own fixes are left out', () => {
+  /** An own or other fix `meters` north of 0,0 carrying an advertised_rssi. */
+  async function rssiFix(s: Awaited<ReturnType<typeof setup>>, hours: number, meters: number, by: string, rssi: number) {
+    await s.store.insertFix(
+      s.tag.id,
+      {
+        at: at(hours),
+        latitude: north(meters),
+        longitude: 0,
+        accuracyMeters: 10,
+        reportedBy: by,
+        details: { advertised_rssi: rssi },
+      },
+      at(hours)
+    );
+  }
+
+  /**
+   * Five strong own fixes six minutes apart at 0 m, then the owner walks off:
+   * one weak own fix 100 m north as the newest. Then a stranger 30 m south.
+   */
+  async function walkedOff(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<string, number> = {}) {
+    const s = await setup(entry, defaults);
+    for (let i = 0; i < 5; i++) await rssiFix(s, i * 0.1, 0, OWN, -60);
+    await rssiFix(s, 0.5, 100, OWN, -93);
+    await s.run(0.5);
+    await rssiFix(s, 0.6, -30, STRANGER, -70);
+    await s.run(0.6);
+    return s;
+  }
+
+  it('a stranger 30 m from the cluster opens nothing, with the defaults and with anchorFixes: 1', async () => {
+    for (const entry of [{}, { anchorFixes: 1 }, { anchorFixes: 2 }]) {
+      const { sent, pings } = await walkedOff(entry);
+      expect(pings()).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+    }
+  });
+
+  it('the anchor is the cluster, not the weak fix', async () => {
+    for (const [entry, what] of [
+      [{ anchorFixes: 1 }, 'the last own fix'],
+      [{}, 'the median of the last 5 own fixes'],
+    ] as const) {
+      const s = await walkedOff(entry);
+      await rssiFix(s, 0.7, -200, STRANGER, -70); // 200 m from the cluster, 300 m from the weak fix
+      await s.run(0.7);
+      expect(s.pings()).toHaveLength(1);
+      expect(s.sent[0]!.body).toContain(`200 m from its anchor, ${what},`);
+    }
+  });
+
+  it('ignoreWeakOwnFixes: false with anchorFixes: 1 takes the weak fix as the anchor and opens', async () => {
+    const perTracker = await walkedOff({ anchorFixes: 1, ignoreWeakOwnFixes: false });
+    expect(perTracker.pings()).toHaveLength(1);
+    expect(perTracker.sent[0]!.body).toContain('130 m from its anchor, the last own fix,');
+
+    const viaDefaults = await walkedOff({ anchorFixes: 1 }, { ignoreWeakOwnFixes: false } as unknown as Record<string, number>);
+    expect(viaDefaults.pings()).toHaveLength(1);
+  });
+
+  it('a single own fix, weak, is still the anchor', async () => {
+    const s = await setup();
+    await rssiFix(s, 0, 0, OWN, -95);
+    await rssiFix(s, 0.2, 80, STRANGER, -70);
+    await s.run(0.2);
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('80 m from its anchor, the last own fix,');
+  });
+
+  it('own fixes with no rssi at all behave as before: a stray one is the anchor with anchorFixes: 1', async () => {
+    const s = await setup({ anchorFixes: 1 });
+    for (let h = 0; h < 5; h++) await s.fix(h * 0.1, 0, OWN);
+    await s.fix(0.5, 100, OWN);
+    await s.fix(0.6, -30, STRANGER);
+    await s.run(0.6);
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('130 m from its anchor, the last own fix,');
+  });
+});
+
+describe('pickAnchorFixes', () => {
+  const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 };
+  const row = (id: string, minutes: number, rssi: number | null) =>
+    ({
+      id,
+      fix_at: new Date(at(0).getTime() + minutes * 60_000),
+      details: rssi === null ? {} : { advertised_rssi: rssi },
+    }) as unknown as FixRow;
+
+  it('drops weak trailing fixes and still fills anchorFixes from the ones read', () => {
+    const newestFirst = [row('w', 30, -93), row('c', 20, -60), row('b', 10, -61), row('a', 0, -62)];
+    expect(pickAnchorFixes(newestFirst, 2, WEAK).map((f) => f.id)).toEqual(['c', 'b']);
+    expect(pickAnchorFixes(newestFirst, 2, { ...WEAK, ignoreWeakOwnFixes: false }).map((f) => f.id)).toEqual(['w', 'c']);
+  });
+
+  it('reads more own fixes than anchorFixes when on, capped', () => {
+    expect(anchorFetchCount(1, WEAK)).toBe(6);
+    expect(anchorFetchCount(5, WEAK)).toBe(18);
+    expect(anchorFetchCount(50, WEAK)).toBe(ANCHOR_FETCH_CAP);
+    expect(anchorFetchCount(500, WEAK)).toBe(500);
+    expect(anchorFetchCount(5, { ignoreWeakOwnFixes: false })).toBe(5);
   });
 });
 

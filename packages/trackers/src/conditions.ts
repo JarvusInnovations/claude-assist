@@ -14,8 +14,9 @@
  *     conditions closed silently: nothing happened to the tracker.
  *   - `stranger-ping` (the "it is somewhere I did not leave it" alarm) opens
  *     when the newest fix is an OTHER fix farther than `jitterMeters` from the
- *     anchor (the component-wise median of the newest `anchorFixes` own fixes,
- *     else the oldest polled fix) and closes on an own fix. A history fix has
+ *     anchor (the component-wise median of the newest `anchorFixes` own fixes
+ *     that are not weak trailing, else the oldest polled fix) and closes on an
+ *     own fix. A history fix has
  *     no reporter, so it never opens or closes one, and it is never the anchor. While open, an other fix farther than `jitterMeters` from the fix
  *     last announced is announced again at interrupt: the thing is moving.
  *   - `missing: true` on an entry marks a thing known to be gone. Its only
@@ -43,6 +44,7 @@ import {
   type Point,
 } from './rules.js';
 import { classifyReporter, ownIdsFor, ownReporterIndex, type OwnReporters } from './reporters.js';
+import { isWeakTrailingOwnFix, weakFixSettings, type WeakFixSettings } from './weak-fix.js';
 
 /** Delivers one alert. Throws when delivery failed, so the announce is retried. */
 export interface AlertSink {
@@ -97,6 +99,29 @@ export function componentMedian(points: readonly Point[]): Point | null {
     latitude: median(points.map((p) => p.latitude)),
     longitude: median(points.map((p) => p.longitude)),
   };
+}
+
+/** The most own fixes read to fill the anchor once weak trailing ones are left out. */
+export const ANCHOR_FETCH_CAP = 100;
+
+/** How many newest own fixes to read for an anchor of `anchorFixes`. */
+export function anchorFetchCount(anchorFixes: number, weak: Pick<WeakFixSettings, 'ignoreWeakOwnFixes'>): number {
+  if (!weak.ignoreWeakOwnFixes) return anchorFixes;
+  return Math.max(anchorFixes, Math.min(anchorFixes * 3 + 3, ANCHOR_FETCH_CAP));
+}
+
+/**
+ * The own fixes the anchor is the median of, newest first, from the newest own
+ * fixes read (newest first). With `ignoreWeakOwnFixes`, weak trailing ones are
+ * left out, each judged against the fixes read before it; when that leaves
+ * none, the newest `anchorFixes` as they are.
+ */
+export function pickAnchorFixes<T extends FixRow>(newestOwn: readonly T[], anchorFixes: number, weak: WeakFixSettings): T[] {
+  const newest = newestOwn.slice(0, anchorFixes);
+  if (!weak.ignoreWeakOwnFixes) return newest;
+  const asOwn = newestOwn.map((f) => ({ ...f, reporter_class: 'own' as const }));
+  const kept = newestOwn.filter((_, i) => !isWeakTrailingOwnFix(asOwn[i]!, asOwn.slice(i + 1), weak));
+  return kept.length > 0 ? kept.slice(0, anchorFixes) : newest;
 }
 
 function median(values: number[]): number {
@@ -165,6 +190,7 @@ export class ConditionEngine {
         pingOn,
         entry?.jitterMeters ?? rules.defaults.jitterMeters,
         entry?.anchorFixes ?? rules.defaults.anchorFixes,
+        weakFixSettings(entry, rules.defaults),
         own,
         base,
         summary
@@ -181,12 +207,14 @@ export class ConditionEngine {
    * The anchor is the component-wise median of the newest `anchorFixes` own
    * fixes, so one stray own fix does not move it; or the oldest fix the poll
    * stored when the tracker has no own fix (a history fix is never an anchor).
+   * Weak trailing own fixes are left out of the median (see weak-fix.ts).
    */
   private async strangerPing(
     tracker: TrackerRow,
     on: boolean,
     jitterMeters: number,
     anchorFixes: number,
+    weak: WeakFixSettings,
     own: OwnReporters,
     ctx: Context,
     summary: EvaluationSummary
@@ -199,7 +227,12 @@ export class ConditionEngine {
     if (cls === 'own') return this.apply(tracker, 'stranger-ping', 'closed', ctx, summary);
     if (cls === 'unknown') return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
 
-    const ownFixes = await this.store.newestFixesFrom(tracker.id, ownIdsFor(own, tracker.provider), anchorFixes);
+    const newestOwn = await this.store.newestFixesFrom(
+      tracker.id,
+      ownIdsFor(own, tracker.provider),
+      anchorFetchCount(anchorFixes, weak)
+    );
+    const ownFixes = pickAnchorFixes(newestOwn, anchorFixes, weak);
     let anchor: AnchorInfo | null = null;
     const ownPoint = componentMedian(ownFixes);
     if (ownPoint) {

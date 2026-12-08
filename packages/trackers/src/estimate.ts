@@ -10,6 +10,7 @@
 
 import { haversineMeters, type Point } from './rules.js';
 import type { ReporterClass } from './types.js';
+import { weakTrailingOwnFixIds, type WeakFixSettings } from './weak-fix.js';
 
 export interface EstimateFix {
   id: string;
@@ -18,6 +19,8 @@ export interface EstimateFix {
   longitude: number;
   accuracy_meters: number | null;
   reporter_class: ReporterClass;
+  /** The allowlisted vendor fields; `advertised_rssi` is read to find weak trailing own fixes. */
+  details?: Record<string, unknown> | null;
 }
 
 export type EstimateBasis =
@@ -35,6 +38,8 @@ export interface EstimateSettings {
   clusterMeters: number;
   /** This many consecutive non-fitting fixes end the walk. */
   breakRun: number;
+  /** Weak trailing own fixes are skipped like strays when on; absent is off. */
+  weak?: WeakFixSettings;
 }
 
 export interface Estimate {
@@ -48,6 +53,7 @@ export interface Estimate {
   half_radius_meters: number | null;
   /** The oldest fix the walk looked at and did not cut: used or skipped. */
   episode_start: Date | null;
+  /** The newest fix in the window, even when it was skipped as weak trailing. */
   newest_fix_at: Date | null;
   /** How many fixes the point was computed from, and how many were skipped as strays. */
   used: number;
@@ -55,6 +61,8 @@ export interface Estimate {
   /** Ids of the fixes used and skipped; every other fix in the window was cut. */
   used_fix_ids: string[];
   skipped_fix_ids: string[];
+  /** The skipped fixes that were skipped as weak trailing own fixes; each is also in `skipped_fix_ids`. */
+  weak_fix_ids: string[];
 }
 
 /** The newest fixes the estimate reads. */
@@ -111,7 +119,7 @@ export function weightedGeometricMedian(points: Array<Point & { weight: number }
  * Where it probably is, from the fixes in a window (any order; the caller
  * applies `since`). The episode is found by walking back from the newest fix:
  *
- *   1. the cluster starts with the newest fix;
+ *   1. the cluster starts with the newest fix (that is not weak trailing, 6.);
  *   2. a fix FITS when its distance from the cluster center (the weighted
  *      geometric median of the fixes kept so far) is at most
  *      max(clusterMeters, 3 x its accuracy); a fix with no accuracy earns no
@@ -121,7 +129,11 @@ export function weightedGeometricMedian(points: Array<Point & { weight: number }
  *      before them is used (they are cut, not skipped);
  *   5. an own fix always ends the walk: it is used if it fits. When the newest
  *      fix is itself own, the estimate is that fix alone;
- *   6. at most the newest 500 fixes are read.
+ *   6. with `weak.ignoreWeakOwnFixes`, a weak trailing own fix (judged against
+ *      the own fixes in the window) is skipped like a stray: it neither starts
+ *      nor ends the walk and does not count toward `breakRun`, and it is cut
+ *      with a run of strays that reaches `breakRun`;
+ *   7. at most the newest 500 fixes are read.
  */
 export function estimateLocation(
   window: EstimateFix[],
@@ -143,6 +155,7 @@ export function estimateLocation(
       skipped: 0,
       used_fix_ids: [],
       skipped_fix_ids: [],
+      weak_fix_ids: [],
     };
   }
   const weighted = (f: EstimateFix) => ({
@@ -151,12 +164,29 @@ export function estimateLocation(
     weight: fixWeight(f.accuracy_meters, options.fallbackAccuracyMeters),
   });
 
-  const used: EstimateFix[] = [newest];
-  const skipped: EstimateFix[] = [];
-  if (newest.reporter_class !== 'own') {
-    let center: Point = newest;
+  const weakIds = options.weak?.ignoreWeakOwnFixes ? weakTrailingOwnFixIds(fixes, options.weak) : new Set<string>();
+  // The walk starts at the newest fix that is not weak trailing. The oldest own
+  // fix with an rssi never is, so one exists; were there none, skip nothing.
+  let startIndex = fixes.findIndex((f) => !weakIds.has(f.id));
+  if (startIndex < 0) {
+    weakIds.clear();
+    startIndex = 0;
+  }
+  const start = fixes[startIndex]!;
+
+  const used: EstimateFix[] = [start];
+  // Weak trailing fixes newer than the start are skipped.
+  const skipped: EstimateFix[] = fixes.slice(0, startIndex);
+  if (start.reporter_class !== 'own') {
+    let center: Point = start;
+    // Strays and weak trailing fixes since the last fit; only strays count toward breakRun.
     let run: EstimateFix[] = [];
-    for (const f of fixes.slice(1)) {
+    let misses = 0;
+    for (const f of fixes.slice(startIndex + 1)) {
+      if (weakIds.has(f.id)) {
+        run.push(f);
+        continue;
+      }
       const allowance = Math.max(options.clusterMeters, 3 * (f.accuracy_meters ?? 0));
       const fits = haversineMeters(center, f) <= allowance;
       if (f.reporter_class === 'own') {
@@ -168,11 +198,13 @@ export function estimateLocation(
         used.push(f);
         skipped.push(...run);
         run = [];
+        misses = 0;
         center = weightedGeometricMedian(used.map(weighted));
         continue;
       }
       run.push(f);
-      if (run.length >= options.breakRun) {
+      misses += 1;
+      if (misses >= options.breakRun) {
         run = []; // cut, with everything older
         break;
       }
@@ -187,14 +219,15 @@ export function estimateLocation(
     newest_fix_at: newest.fix_at,
     skipped: skipped.length,
     skipped_fix_ids: skipped.map((f) => f.id),
+    weak_fix_ids: skipped.filter((f) => weakIds.has(f.id)).map((f) => f.id),
   };
 
-  if (newest.reporter_class === 'own' || used.length < MIN_FIXES_FOR_MEDIAN) {
+  if (start.reporter_class === 'own' || used.length < MIN_FIXES_FOR_MEDIAN) {
     return {
-      basis: newest.reporter_class === 'own' ? 'own' : 'newest',
-      latitude: newest.latitude,
-      longitude: newest.longitude,
-      half_radius_meters: newest.accuracy_meters,
+      basis: start.reporter_class === 'own' ? 'own' : 'newest',
+      latitude: start.latitude,
+      longitude: start.longitude,
+      half_radius_meters: start.accuracy_meters,
       used: used.length,
       used_fix_ids: used.map((f) => f.id),
       ...common,

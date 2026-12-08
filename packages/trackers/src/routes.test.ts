@@ -169,6 +169,58 @@ describe('estimate and map routes', () => {
     expect(body.map.attribution).toContain('OpenStreetMap');
     expect(body.trackers.every((t: { watched: boolean }) => t.watched === false)).toBe(true);
   });
+
+  it('GET /trackers/:id/estimate takes the weak trailing settings from the rules, defaults and per tracker', async () => {
+    const store = new MemoryTrackerStore();
+    const phone = await store.upsertTracker(
+      { provider: 'tile', providerTrackerId: 'fake-phone', name: 'EXAMPLE phone', kind: 'PHONE', isReporter: true },
+      T0
+    );
+    await store.learnOwnReporter('tile', 'fake-own', phone.id, T0);
+    const bag = await store.upsertTracker(
+      { provider: 'tile', providerTrackerId: 'fake-4', name: 'EXAMPLE bag', kind: 'TILE', isReporter: false },
+      T0
+    );
+    const put = (minutes: number, lat: number, by: string, rssi: number) =>
+      store.insertFix(
+        bag.id,
+        {
+          at: new Date(T0.getTime() + minutes * 60_000),
+          latitude: lat,
+          longitude: 0,
+          accuracyMeters: 10,
+          reportedBy: by,
+          details: { advertised_rssi: rssi },
+        },
+        T0
+      );
+    await put(0, 0, 'fake-own', -60); // the owner beside it
+    await put(10, 0.002, 'fake-own', -94); // walking away, about 220 m off
+    await put(60, 0, 'fake-stranger', -70);
+    await put(70, 0.0001, 'fake-stranger', -70);
+    await put(80, -0.0001, 'fake-stranger', -70);
+
+    const estimateWith = async (doc: unknown) => {
+      const app = Fastify();
+      await app.register(registerTrackerRoutes, { store, rules: { current: async () => parseRules(doc) } });
+      return (await app.inject({ url: `/trackers/${bag.id}/estimate` })).json();
+    };
+    const entry = { match: { name: 'EXAMPLE bag' } };
+
+    const on = await estimateWith({ trackers: [entry] });
+    expect(on).toMatchObject({ basis: 'median', used: 4, skipped: 1 });
+    expect(on.weak_fix_ids).toHaveLength(1);
+    expect(on.skipped_fix_ids).toEqual(on.weak_fix_ids);
+
+    for (const doc of [
+      { trackers: [entry], defaults: { ignoreWeakOwnFixes: false } },
+      { trackers: [{ ...entry, ignoreWeakOwnFixes: false }] },
+      { trackers: [{ ...entry, weakRssi: -95 }] },
+    ]) {
+      const off = await estimateWith(doc);
+      expect(off).toMatchObject({ used: 3, skipped: 0, weak_fix_ids: [] });
+    }
+  });
 });
 
 describe('a fix from history', () => {

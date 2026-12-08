@@ -176,6 +176,14 @@ export interface TrackerRuleEntry {
   clusterMeters?: number;
   /** Estimate: this many consecutive non-fitting fixes end the walk back. */
   breakRun?: number;
+  /** Leave weak trailing own fixes out of the anchor and the estimate; falls back to defaults. */
+  ignoreWeakOwnFixes?: boolean;
+  /** Weak trailing: an own fix's advertised_rssi at or below this (dBm, negative). */
+  weakRssi?: number;
+  /** Weak trailing: an earlier own fix stronger by at least this many dB. */
+  weakDropDb?: number;
+  /** Weak trailing: the earlier own fixes compared are at most this many minutes older. */
+  weakWindowMinutes?: number;
 }
 
 export interface RulesDefaults {
@@ -186,6 +194,10 @@ export interface RulesDefaults {
   anchorFixes: number;
   clusterMeters: number;
   breakRun: number;
+  ignoreWeakOwnFixes: boolean;
+  weakRssi: number;
+  weakDropDb: number;
+  weakWindowMinutes: number;
 }
 
 export interface Rules {
@@ -202,4 +214,8 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   anchorFixes: 5,
   clusterMeters: 150,
   breakRun: 3,
+  ignoreWeakOwnFixes: true,
+  weakRssi: -88,
+  weakDropDb: 10,
+  weakWindowMinutes: 30,
 };

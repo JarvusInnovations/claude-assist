@@ -155,7 +155,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, clusterMeters: 150, breakRun: 3 } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -290,6 +290,39 @@ describe('rules file', () => {
     }
   });
 
+  it('the weak trailing settings default, and are set in defaults and in a tracker entry', () => {
+    expect(parseRules({}).defaults).toMatchObject({
+      ignoreWeakOwnFixes: true,
+      weakRssi: -88,
+      weakDropDb: 10,
+      weakWindowMinutes: 30,
+    });
+    const set = { ignoreWeakOwnFixes: false, weakRssi: -90.5, weakDropDb: 6, weakWindowMinutes: 0.5 };
+    expect(parseRules({ defaults: set }).defaults).toMatchObject(set);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, ...set }] }).trackers[0]).toMatchObject(set);
+    const bare = parseRules({ trackers: [{ match: { name: 'x' } }] }).trackers[0]!;
+    expect(bare.ignoreWeakOwnFixes).toBeUndefined();
+    expect(bare.weakRssi).toBeUndefined();
+    expect(bare.weakDropDb).toBeUndefined();
+    expect(bare.weakWindowMinutes).toBeUndefined();
+  });
+
+  it('the weak trailing settings reject the wrong sign, zero, non-numbers and non-booleans', () => {
+    const notNumbers = ['5', null, true, [5], { n: 5 }, Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY];
+    const bad: Record<string, unknown[]> = {
+      weakRssi: [0, 1, 88, ...notNumbers],
+      weakDropDb: [0, -1, -10, ...notNumbers],
+      weakWindowMinutes: [0, -1, -30, ...notNumbers],
+      ignoreWeakOwnFixes: [0, 1, 'true', null, [true], {}],
+    };
+    for (const [key, values] of Object.entries(bad)) {
+      for (const value of values) {
+        expect(() => parseRules({ defaults: { [key]: value } })).toThrow(RulesFileError);
+        expect(() => parseRules({ trackers: [{ match: { name: 'x' }, [key]: value }] })).toThrow(RulesFileError);
+      }
+    }
+  });
+
   it('parses the shipped example', async () => {
     const example = await Bun.file(join(import.meta.dir, '..', 'EXAMPLE_rules.json')).json();
     const r = parseRules(example);
@@ -302,6 +335,10 @@ describe('rules file', () => {
       anchorFixes: 5,
       clusterMeters: 150,
       breakRun: 3,
+      ignoreWeakOwnFixes: true,
+      weakRssi: -88,
+      weakDropDb: 10,
+      weakWindowMinutes: 30,
     });
     expect(r.trackers[1]).toMatchObject({ jitterMeters: 40 });
     expect(r.trackers[2]).toMatchObject({ strangerPing: false });

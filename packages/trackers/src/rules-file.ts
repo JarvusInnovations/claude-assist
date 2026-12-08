@@ -50,6 +50,14 @@ export function parseRules(doc: unknown): Rules {
     clusterMeters:
       optNum(defaultsRaw.clusterMeters, 'defaults.clusterMeters', 0) ?? DEFAULT_RULES_DEFAULTS.clusterMeters,
     breakRun: optInt(defaultsRaw.breakRun, 'defaults.breakRun', 1) ?? DEFAULT_RULES_DEFAULTS.breakRun,
+    ignoreWeakOwnFixes:
+      optBool(defaultsRaw.ignoreWeakOwnFixes, 'defaults.ignoreWeakOwnFixes') ??
+      DEFAULT_RULES_DEFAULTS.ignoreWeakOwnFixes,
+    weakRssi: optNegative(defaultsRaw.weakRssi, 'defaults.weakRssi') ?? DEFAULT_RULES_DEFAULTS.weakRssi,
+    weakDropDb: optPositive(defaultsRaw.weakDropDb, 'defaults.weakDropDb') ?? DEFAULT_RULES_DEFAULTS.weakDropDb,
+    weakWindowMinutes:
+      optPositive(defaultsRaw.weakWindowMinutes, 'defaults.weakWindowMinutes') ??
+      DEFAULT_RULES_DEFAULTS.weakWindowMinutes,
   };
 
   const trackers: TrackerRuleEntry[] = [];
@@ -75,6 +83,10 @@ export function parseRules(doc: unknown): Rules {
       const missing = optBool(t.missing, `${where}.missing`);
       const clusterMeters = optNum(t.clusterMeters, `${where}.clusterMeters`, 0);
       const breakRun = optInt(t.breakRun, `${where}.breakRun`, 1);
+      const ignoreWeakOwnFixes = optBool(t.ignoreWeakOwnFixes, `${where}.ignoreWeakOwnFixes`);
+      const weakRssi = optNegative(t.weakRssi, `${where}.weakRssi`);
+      const weakDropDb = optPositive(t.weakDropDb, `${where}.weakDropDb`);
+      const weakWindowMinutes = optPositive(t.weakWindowMinutes, `${where}.weakWindowMinutes`);
       trackers.push({
         match: { ...(name !== undefined ? { name } : {}), ...(id !== undefined ? { id } : {}) },
         ...(staleHours !== undefined ? { staleHours } : {}),
@@ -85,6 +97,10 @@ export function parseRules(doc: unknown): Rules {
         ...(missing !== undefined ? { missing } : {}),
         ...(clusterMeters !== undefined ? { clusterMeters } : {}),
         ...(breakRun !== undefined ? { breakRun } : {}),
+        ...(ignoreWeakOwnFixes !== undefined ? { ignoreWeakOwnFixes } : {}),
+        ...(weakRssi !== undefined ? { weakRssi } : {}),
+        ...(weakDropDb !== undefined ? { weakDropDb } : {}),
+        ...(weakWindowMinutes !== undefined ? { weakWindowMinutes } : {}),
       });
     });
   }
@@ -180,6 +196,20 @@ function optNum(value: unknown, where: string, min?: number): number | undefined
 function optInt(value: unknown, where: string, min: number): number | undefined {
   const n = optNum(value, where, min);
   if (n !== undefined && !Number.isInteger(n)) throw new RulesFileError(`${where} must be a whole number`);
+  return n;
+}
+
+/** A number above zero. */
+function optPositive(value: unknown, where: string): number | undefined {
+  const n = optNum(value, where);
+  if (n !== undefined && n <= 0) throw new RulesFileError(`${where} must be greater than 0`);
+  return n;
+}
+
+/** A number below zero. */
+function optNegative(value: unknown, where: string): number | undefined {
+  const n = optNum(value, where);
+  if (n !== undefined && n >= 0) throw new RulesFileError(`${where} must be less than 0`);
   return n;
 }
 
