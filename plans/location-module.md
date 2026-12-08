@@ -1,10 +1,11 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-stranger-ping-with-owner]
 specs:
   - specs/modules/location.md
   - specs/modules/trackers.md
 issues: []
+pr: 295
 ---
 
 # Plan: Location module, and trackers asks the owner's phone before it alarms
@@ -82,7 +83,7 @@ trail. The app that reports is a separate repository and has its own plan.
 - [x] Trackers: the same fix evaluated twice asks once.
 - [x] Trackers: `withOwnerAsk: false` asks nothing and still uses registered
       devices' stored positions in the test.
-- [ ] On the instance: a registered phone answers a real request, and
+- [x] On the instance: a registered phone answers a real request, and
       `POST /location/requests?wait=20` returns its position.
 
 ### How it was validated
@@ -99,6 +100,9 @@ trail. The app that reports is a separate repository and has its own plan.
 - CI steps, one at a time: every package build in CI order through the server
   build, `type-check:axi`, `check:skills`, and the test scripts of core,
   location, trackers and the server.
+- On a deployed instance: an Android phone registered with an FCM token, and
+  `POST /location/requests?wait=20` returned its position, answered in about
+  three seconds with `trigger: request` and the request marked `answered`.
 
 ### Decisions
 
