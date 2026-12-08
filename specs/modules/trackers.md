@@ -337,13 +337,21 @@ poll.
        `trackers.location_asks`. A later evaluation of the same F asks nothing.
        It does not ask when every device that can be asked already has a
        position at or after F's `fix_at`, or when no device can be asked.
+       It does not ask about a fix older than `withOwnerMinutes` either: no
+       answer could fall inside the test's window, so it decides as if nothing
+       were asked. And it never waits on the asking itself for more than 15
+       seconds; past that it logs a warning and decides as if nothing were
+       asked.
     2. While a request for F is pending, the module holds as above: it neither
        opens nor re-announces on F.
     3. When a position answering one of F's requests is stored, the module
        evaluates that tracker at once and does not wait for the next poll.
     4. When every request for F is answered or has timed out, the outcome
-       stands. Some device's position passes the test: the tracker is with the
-       owner. At least one request was answered and none passes: the condition
+       stands. An answering position is tested itself, with the same formula
+       and `dt` from F's `fix_at` to its `at`, next to the nearest-in-time
+       position, so a nearer periodic position cannot hide it. Some device's
+       position passes the test: the tracker is with the owner, and an open
+       condition closes as above. At least one request was answered and none passes: the condition
        opens or re-announces now, and the module no longer holds for the
        vendor's reporting devices on this fix, because an answered request is
        fresher than anything the vendor will send. No request was answered:

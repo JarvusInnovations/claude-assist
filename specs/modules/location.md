@@ -120,7 +120,8 @@ Kind `fcm`. It sends a data-only, high-priority message
 `{ "type": "location-request", "request_id": "…" }` with a time to live of
 `requestSeconds`, so a phone that comes back online later is not woken for a
 question nobody is still asking. It authenticates with a service account key
-file. Without the file there is no requester: devices still register and
+file, and gives up on a send that has not finished in 10 seconds. Without the
+file, or with a key that cannot sign, there is no requester: devices still register and
 report, nothing is asked, and the module says so at boot.
 
 ## What other modules get
@@ -131,6 +132,7 @@ The module decorates the host with `fastify.location`:
 - `nearest(deviceId, at, withinSeconds)`: that device's position nearest in
   time to `at`, before or after, or null when none is within the window.
 - `latest(deviceId)`: its newest position.
+- `position(id)`: one stored position.
 - `request(reason)`: as above.
 - `requests(ids)`: those requests, each with its `status`: `pending`,
   `answered`, `timed_out` or `failed`. The status is worked out when read,
@@ -161,7 +163,7 @@ package reads no environment itself.
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `LOCATION_FCM_SERVICE_ACCOUNT_FILE` | path to the service account key the `fcm` requester signs with. Unset means no requester | unset |
-| `LOCATION_REQUEST_SECONDS` | how long a request stays pending, and the push message's time to live | 60 |
+| `LOCATION_REQUEST_SECONDS` | how long a request stays pending, and the push message's time to live; 1 to 600 | 60 |
 
 ## HTTP surface
 
