@@ -142,3 +142,10 @@
 !packages/trackers/src/**
 !packages/trackers/migrations/
 !packages/trackers/migrations/**
+
+# packages/location
+!packages/location/package.json
+!packages/location/tsconfig.json
+!packages/location/src/**
+!packages/location/migrations/
+!packages/location/migrations/**
