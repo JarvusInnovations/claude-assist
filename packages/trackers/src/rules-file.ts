@@ -60,6 +60,17 @@ export function parseRules(doc: unknown): Rules {
     weakWindowMinutes:
       optPositive(defaultsRaw.weakWindowMinutes, 'defaults.weakWindowMinutes') ??
       DEFAULT_RULES_DEFAULTS.weakWindowMinutes,
+    withOwner: optBool(defaultsRaw.withOwner, 'defaults.withOwner') ?? DEFAULT_RULES_DEFAULTS.withOwner,
+    withOwnerMeters:
+      optPositive(defaultsRaw.withOwnerMeters, 'defaults.withOwnerMeters') ?? DEFAULT_RULES_DEFAULTS.withOwnerMeters,
+    withOwnerMinutes:
+      optPositive(defaultsRaw.withOwnerMinutes, 'defaults.withOwnerMinutes') ??
+      DEFAULT_RULES_DEFAULTS.withOwnerMinutes,
+    withOwnerSpeed:
+      optPositive(defaultsRaw.withOwnerSpeed, 'defaults.withOwnerSpeed') ?? DEFAULT_RULES_DEFAULTS.withOwnerSpeed,
+    withOwnerHoldMinutes:
+      optNum(defaultsRaw.withOwnerHoldMinutes, 'defaults.withOwnerHoldMinutes', 0) ??
+      DEFAULT_RULES_DEFAULTS.withOwnerHoldMinutes,
   };
 
   const trackers: TrackerRuleEntry[] = [];
@@ -90,6 +101,11 @@ export function parseRules(doc: unknown): Rules {
       const weakRssi = optNegative(t.weakRssi, `${where}.weakRssi`);
       const weakDropDb = optPositive(t.weakDropDb, `${where}.weakDropDb`);
       const weakWindowMinutes = optPositive(t.weakWindowMinutes, `${where}.weakWindowMinutes`);
+      const withOwner = optBool(t.withOwner, `${where}.withOwner`);
+      const withOwnerMeters = optPositive(t.withOwnerMeters, `${where}.withOwnerMeters`);
+      const withOwnerMinutes = optPositive(t.withOwnerMinutes, `${where}.withOwnerMinutes`);
+      const withOwnerSpeed = optPositive(t.withOwnerSpeed, `${where}.withOwnerSpeed`);
+      const withOwnerHoldMinutes = optNum(t.withOwnerHoldMinutes, `${where}.withOwnerHoldMinutes`, 0);
       trackers.push({
         match: { ...(name !== undefined ? { name } : {}), ...(id !== undefined ? { id } : {}) },
         ...(staleHours !== undefined ? { staleHours } : {}),
@@ -105,6 +121,11 @@ export function parseRules(doc: unknown): Rules {
         ...(weakRssi !== undefined ? { weakRssi } : {}),
         ...(weakDropDb !== undefined ? { weakDropDb } : {}),
         ...(weakWindowMinutes !== undefined ? { weakWindowMinutes } : {}),
+        ...(withOwner !== undefined ? { withOwner } : {}),
+        ...(withOwnerMeters !== undefined ? { withOwnerMeters } : {}),
+        ...(withOwnerMinutes !== undefined ? { withOwnerMinutes } : {}),
+        ...(withOwnerSpeed !== undefined ? { withOwnerSpeed } : {}),
+        ...(withOwnerHoldMinutes !== undefined ? { withOwnerHoldMinutes } : {}),
       });
     });
   }

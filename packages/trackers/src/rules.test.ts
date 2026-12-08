@@ -155,7 +155,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5 } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -302,6 +302,41 @@ describe('rules file', () => {
     }
   });
 
+  it('the with-owner settings default, and are set in defaults and in a tracker entry', () => {
+    expect(parseRules({}).defaults).toMatchObject({
+      withOwner: true,
+      withOwnerMeters: 75,
+      withOwnerMinutes: 15,
+      withOwnerSpeed: 5,
+      withOwnerHoldMinutes: 5,
+    });
+    const set = {
+      withOwner: false,
+      withOwnerMeters: 40.5,
+      withOwnerMinutes: 10,
+      withOwnerSpeed: 2.5,
+      withOwnerHoldMinutes: 0,
+    };
+    expect(parseRules({ defaults: set }).defaults).toMatchObject(set);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, ...set }] }).trackers[0]).toMatchObject(set);
+    const unset = parseRules({ trackers: [{ match: { name: 'x' } }] }).trackers[0]!;
+    for (const key of Object.keys(set)) expect(unset).not.toHaveProperty(key);
+
+    const bad: Record<string, unknown[]> = {
+      withOwner: [0, 1, 'true', null, []],
+      withOwnerMeters: [0, -1, '75', null, true, Number.NaN, Number.POSITIVE_INFINITY],
+      withOwnerMinutes: [0, -1, '15', null, true, Number.NaN],
+      withOwnerSpeed: [0, -5, '5', null, true, Number.NaN],
+      withOwnerHoldMinutes: [-1, -0.5, '5', null, true, Number.NaN],
+    };
+    for (const [key, values] of Object.entries(bad)) {
+      for (const value of values) {
+        expect(() => parseRules({ defaults: { [key]: value } })).toThrow(RulesFileError);
+        expect(() => parseRules({ trackers: [{ match: { name: 'x' }, [key]: value }] })).toThrow(RulesFileError);
+      }
+    }
+  });
+
   it('the weak trailing settings default, and are set in defaults and in a tracker entry', () => {
     expect(parseRules({}).defaults).toMatchObject({
       ignoreWeakOwnFixes: true,
@@ -352,6 +387,11 @@ describe('rules file', () => {
       weakRssi: -88,
       weakDropDb: 10,
       weakWindowMinutes: 30,
+      withOwner: true,
+      withOwnerMeters: 75,
+      withOwnerMinutes: 15,
+      withOwnerSpeed: 5,
+      withOwnerHoldMinutes: 5,
     });
     expect(r.trackers[1]).toMatchObject({ jitterMeters: 40 });
     expect(r.trackers[2]).toMatchObject({ strangerPing: false });

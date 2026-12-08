@@ -90,6 +90,12 @@ export interface TrackerStore extends ClientIdStore {
    * its anchor. History fixes are skipped.
    */
   newestPolledFixes(trackerId: string, limit: number): Promise<FixRow[]>;
+  /**
+   * Every stored fix of the given trackers with `from <= fix_at <= to`, any
+   * source, oldest first: the owner's phones' positions around an other fix,
+   * for the stranger-ping with-owner test. Empty when no tracker is given.
+   */
+  fixesOfTrackersBetween(trackerIds: string[], from: Date, to: Date): Promise<FixRow[]>;
 
   /**
    * Remember a reporter id seen on a reporting device's own fix. Idempotent on
@@ -349,6 +355,17 @@ export class PgTrackerStore implements TrackerStore {
       SELECT * FROM trackers.fixes
       WHERE tracker_id = ${trackerId} AND source = 'poll'
       ORDER BY fix_at DESC LIMIT ${limit}
+    `;
+    return rows.map(toFixRow);
+  }
+
+  async fixesOfTrackersBetween(trackerIds: string[], from: Date, to: Date): Promise<FixRow[]> {
+    if (trackerIds.length === 0) return [];
+    const rows = await this.sql<FixRow[]>`
+      SELECT * FROM trackers.fixes
+      WHERE tracker_id = ANY(${trackerIds}::uuid[])
+        AND fix_at >= ${from} AND fix_at <= ${to}
+      ORDER BY fix_at ASC
     `;
     return rows.map(toFixRow);
   }
