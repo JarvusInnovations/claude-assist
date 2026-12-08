@@ -15,10 +15,15 @@
  *   - `stranger-ping` (the "it is somewhere I did not leave it" alarm) opens
  *     when the newest fix is an OTHER fix farther than `jitterMeters` from the
  *     anchor (the component-wise median of the newest `anchorFixes` own fixes
- *     that are not weak trailing, else the oldest polled fix) and closes on an
- *     own fix. A history fix has
- *     no reporter, so it never opens or closes one, and it is never the anchor. While open, an other fix farther than `jitterMeters` from the fix
- *     last announced is announced again at interrupt: the thing is moving.
+ *     that are not weak trailing, else the oldest polled fix). It closes on an
+ *     own fix, or when the newest `closeFixes` polled fixes are all within
+ *     `jitterMeters` of the anchor and the newest of them is an other fix: it
+ *     is back where it was left. That test runs on every evaluation while it is
+ *     open, so one already open closes on the next poll. A history fix has no
+ *     reporter, so it never opens or closes one, it is skipped when counting
+ *     that run, and it is never the anchor. While open, an other fix farther
+ *     than `jitterMeters` from the fix last announced is announced again at
+ *     interrupt: the thing is moving.
  *   - `missing: true` on an entry marks a thing known to be gone. Its only
  *     alert is one interrupt per new fix. No stale, left-zone or stranger-ping
  *     is evaluated for it (any open one closes silently), and it never reminds.
@@ -88,6 +93,44 @@ export interface AnchorInfo {
   fixes?: number;
 }
 
+/** Why a stranger-ping closed when it was not an own fix: the newest fixes are back at the anchor. */
+export interface BackAtAnchor {
+  /** How many newest polled fixes were within `jitterMeters`. */
+  fixes: number;
+  jitterMeters: number;
+}
+
+/** The anchor itself, before any distance is taken. */
+interface AnchorPoint {
+  point: Point;
+  kind: AnchorInfo['kind'];
+  at: Date;
+  fixes?: number;
+}
+
+/**
+ * True when the newest polled fixes put the tracker back at its anchor: there
+ * are `closeFixes` of them, the newest is an other fix, and each is an own fix
+ * or an other fix within `jitterMeters` of the anchor. A fix with no reporter
+ * breaks the run. `newestPolled` is newest first and holds no history fix.
+ */
+export function isBackAtAnchor(
+  newestPolled: readonly FixRow[],
+  classOf: (fix: FixRow) => 'own' | 'other' | 'unknown',
+  anchor: Point,
+  jitterMeters: number,
+  closeFixes: number
+): boolean {
+  if (closeFixes < 1 || newestPolled.length < closeFixes) return false;
+  const run = newestPolled.slice(0, closeFixes);
+  if (classOf(run[0]!) !== 'other') return false;
+  return run.every((fix) => {
+    const cls = classOf(fix);
+    if (cls === 'own') return true;
+    return cls === 'other' && haversineMeters(fix, anchor) <= jitterMeters;
+  });
+}
+
 /**
  * The component-wise median of a set of points: the median of the latitudes
  * and the median of the longitudes, each on its own. An even count takes the
@@ -124,6 +167,15 @@ export function pickAnchorFixes<T extends FixRow>(newestOwn: readonly T[], ancho
   return kept.length > 0 ? kept.slice(0, anchorFixes) : newest;
 }
 
+function anchorInfo(anchor: AnchorPoint, from: Point): AnchorInfo {
+  return {
+    distanceMeters: haversineMeters(from, anchor.point),
+    kind: anchor.kind,
+    at: anchor.at,
+    ...(anchor.fixes !== undefined ? { fixes: anchor.fixes } : {}),
+  };
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -135,6 +187,7 @@ interface Context {
   rules: Rules;
   zoneName: string | null;
   anchor?: AnchorInfo | null;
+  back?: BackAtAnchor;
 }
 
 export class ConditionEngine {
@@ -190,6 +243,7 @@ export class ConditionEngine {
         pingOn,
         entry?.jitterMeters ?? rules.defaults.jitterMeters,
         entry?.anchorFixes ?? rules.defaults.anchorFixes,
+        entry?.closeFixes ?? rules.defaults.closeFixes,
         weakFixSettings(entry, rules.defaults),
         own,
         base,
@@ -208,12 +262,15 @@ export class ConditionEngine {
    * fixes, so one stray own fix does not move it; or the oldest fix the poll
    * stored when the tracker has no own fix (a history fix is never an anchor).
    * Weak trailing own fixes are left out of the median (see weak-fix.ts).
+   * An open one closes on an own fix, or when the newest `closeFixes` polled
+   * fixes are back within `jitterMeters` of the anchor (isBackAtAnchor).
    */
   private async strangerPing(
     tracker: TrackerRow,
     on: boolean,
     jitterMeters: number,
     anchorFixes: number,
+    closeFixes: number,
     weak: WeakFixSettings,
     own: OwnReporters,
     ctx: Context,
@@ -223,32 +280,37 @@ export class ConditionEngine {
     const newest = tracker.last_fix_id ? await this.store.getFix(tracker.last_fix_id) : null;
     if (!newest) return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
 
-    const cls = classifyReporter(newest.reported_by, own.get(tracker.provider));
+    const ownIds = own.get(tracker.provider);
+    const cls = classifyReporter(newest.reported_by, ownIds);
     if (cls === 'own') return this.apply(tracker, 'stranger-ping', 'closed', ctx, summary);
-    if (cls === 'unknown') return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
-
-    const newestOwn = await this.store.newestFixesFrom(
-      tracker.id,
-      ownIdsFor(own, tracker.provider),
-      anchorFetchCount(anchorFixes, weak)
-    );
-    const ownFixes = pickAnchorFixes(newestOwn, anchorFixes, weak);
-    let anchor: AnchorInfo | null = null;
-    const ownPoint = componentMedian(ownFixes);
-    if (ownPoint) {
-      anchor = {
-        distanceMeters: haversineMeters(newest, ownPoint),
-        kind: 'own',
-        at: ownFixes[0]!.fix_at,
-        fixes: ownFixes.length,
-      };
-    } else {
-      const oldest = await this.store.oldestPolledFix(tracker.id);
-      if (oldest) anchor = { distanceMeters: haversineMeters(newest, oldest), kind: 'oldest', at: oldest.fix_at };
-    }
-    const pingCtx: Context = { ...ctx, anchor };
 
     const open = await this.store.getOpenCondition(tracker.id, 'stranger-ping');
+    if (cls === 'unknown' && !open) return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
+
+    const anchorPoint = await this.anchorPoint(tracker, anchorFixes, weak, own);
+
+    // Open, and the newest polled fixes are back at the anchor: close. Checked
+    // on every evaluation, whatever the newest fix is, so a condition opened
+    // before this rule existed closes on the next poll.
+    if (open && anchorPoint) {
+      const run = await this.store.newestPolledFixes(tracker.id, closeFixes);
+      const classOf = (fix: FixRow) => classifyReporter(fix.reported_by, ownIds);
+      if (isBackAtAnchor(run, classOf, anchorPoint.point, jitterMeters, closeFixes)) {
+        const anchor = anchorInfo(anchorPoint, run[0]!);
+        return this.apply(
+          tracker,
+          'stranger-ping',
+          'closed',
+          { ...ctx, anchor, back: { fixes: closeFixes, jitterMeters } },
+          summary
+        );
+      }
+    }
+    if (cls === 'unknown') return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
+
+    const anchor = anchorPoint ? anchorInfo(anchorPoint, newest) : null;
+    const pingCtx: Context = { ...ctx, anchor };
+
     if (!open) {
       const beyond = anchor !== null && anchor.distanceMeters > jitterMeters;
       return this.apply(tracker, 'stranger-ping', beyond ? 'open' : 'keep', pingCtx, summary);
@@ -268,6 +330,25 @@ export class ConditionEngine {
       }
     }
     return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+  }
+
+  /** The stranger-ping anchor: the median of the newest own fixes, else the oldest polled fix. */
+  private async anchorPoint(
+    tracker: TrackerRow,
+    anchorFixes: number,
+    weak: WeakFixSettings,
+    own: OwnReporters
+  ): Promise<AnchorPoint | null> {
+    const newestOwn = await this.store.newestFixesFrom(
+      tracker.id,
+      ownIdsFor(own, tracker.provider),
+      anchorFetchCount(anchorFixes, weak)
+    );
+    const ownFixes = pickAnchorFixes(newestOwn, anchorFixes, weak);
+    const ownPoint = componentMedian(ownFixes);
+    if (ownPoint) return { point: ownPoint, kind: 'own', at: ownFixes[0]!.fix_at, fixes: ownFixes.length };
+    const oldest = await this.store.oldestPolledFix(tracker.id);
+    return oldest ? { point: oldest, kind: 'oldest', at: oldest.fix_at } : null;
   }
 
   /**
@@ -395,7 +476,7 @@ export function message(
   rule: RuleName,
   tracker: TrackerRow,
   condition: Pick<ConditionRow, 'opened_fix_id' | 'priority'>,
-  ctx: { now: Date; zoneName: string | null; anchor?: AnchorInfo | null }
+  ctx: { now: Date; zoneName: string | null; anchor?: AnchorInfo | null; back?: BackAtAnchor }
 ): NotifyInput {
   // Opening, a stranger-ping move and a missing tracker's new fix keep the
   // rule's priority; reminders and closes are notices.
@@ -423,6 +504,8 @@ export function message(
     if (transition === 'open') title = `${name}: another phone reported it ${away}`;
     else if (transition === 'move') title = `${name}: reported again, moved, ${away}`;
     else if (transition === 'remind') title = `${name}: last fix still from another phone, ${away}`;
+    else if (ctx.back)
+      title = `${name}: reported back within ${Math.round(ctx.back.jitterMeters)} m of its anchor by another phone`;
     else title = `${name}: your own phone reported it`;
   } else {
     title = `${name}: new fix (marked missing)`;
@@ -438,7 +521,7 @@ export function message(
   } else {
     body = `${RULE_LINE[rule](zone)} No fix since first seen ${formatUtc(tracker.first_seen_at)}, ${age} ago.`;
   }
-  if (rule === 'stranger-ping' && transition !== 'close' && ctx.anchor) {
+  if (rule === 'stranger-ping' && ctx.anchor && (transition !== 'close' || ctx.back)) {
     const anchorAge = formatAge(Math.max(0, ctx.now.getTime() - ctx.anchor.at.getTime()));
     const what =
       ctx.anchor.kind === 'oldest'
@@ -446,7 +529,13 @@ export function message(
         : (ctx.anchor.fixes ?? 1) > 1
           ? `the median of the last ${ctx.anchor.fixes} own fixes`
           : 'the last own fix';
-    body += ` ${Math.round(ctx.anchor.distanceMeters)} m from its anchor, ${what}, ${anchorAge} old.`;
+    if (transition === 'close' && ctx.back) {
+      const within = `within ${Math.round(ctx.back.jitterMeters)} m of its anchor`;
+      const run = ctx.back.fixes > 1 ? `The last ${ctx.back.fixes} polled fixes are ${within}` : `The last polled fix is ${within}`;
+      body += ` ${run}, ${what}, ${anchorAge} old.`;
+    } else {
+      body += ` ${Math.round(ctx.anchor.distanceMeters)} m from its anchor, ${what}, ${anchorAge} old.`;
+    }
   }
 
   return { priority, title, body, ...(url ? { url, urlTitle: 'Map of last fix' } : {}) };

@@ -47,6 +47,8 @@ export function parseRules(doc: unknown): Rules {
       optNum(defaultsRaw.jitterMeters, 'defaults.jitterMeters', 0) ?? DEFAULT_RULES_DEFAULTS.jitterMeters,
     anchorFixes:
       optInt(defaultsRaw.anchorFixes, 'defaults.anchorFixes', 1) ?? DEFAULT_RULES_DEFAULTS.anchorFixes,
+    closeFixes:
+      optInt(defaultsRaw.closeFixes, 'defaults.closeFixes', 1) ?? DEFAULT_RULES_DEFAULTS.closeFixes,
     clusterMeters:
       optNum(defaultsRaw.clusterMeters, 'defaults.clusterMeters', 0) ?? DEFAULT_RULES_DEFAULTS.clusterMeters,
     breakRun: optInt(defaultsRaw.breakRun, 'defaults.breakRun', 1) ?? DEFAULT_RULES_DEFAULTS.breakRun,
@@ -79,6 +81,7 @@ export function parseRules(doc: unknown): Rules {
       const staleHours = optNum(t.staleHours, `${where}.staleHours`, 0);
       const jitterMeters = optNum(t.jitterMeters, `${where}.jitterMeters`, 0);
       const anchorFixes = optInt(t.anchorFixes, `${where}.anchorFixes`, 1);
+      const closeFixes = optInt(t.closeFixes, `${where}.closeFixes`, 1);
       const strangerPing = optBool(t.strangerPing, `${where}.strangerPing`);
       const missing = optBool(t.missing, `${where}.missing`);
       const clusterMeters = optNum(t.clusterMeters, `${where}.clusterMeters`, 0);
@@ -93,6 +96,7 @@ export function parseRules(doc: unknown): Rules {
         ...(zone !== undefined ? { zone } : {}),
         ...(jitterMeters !== undefined ? { jitterMeters } : {}),
         ...(anchorFixes !== undefined ? { anchorFixes } : {}),
+        ...(closeFixes !== undefined ? { closeFixes } : {}),
         ...(strangerPing !== undefined ? { strangerPing } : {}),
         ...(missing !== undefined ? { missing } : {}),
         ...(clusterMeters !== undefined ? { clusterMeters } : {}),
