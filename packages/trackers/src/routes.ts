@@ -22,6 +22,7 @@ import { mapUrl, matchRule } from './rules.js';
 import type { RulesSource } from './rules-file.js';
 import { classifyReporter, ownReporterIndex, type OwnReporters } from './reporters.js';
 import { EPISODE_CAP, estimateLocation } from './estimate.js';
+import { weakFixSettings } from './weak-fix.js';
 
 /** The street tile server the admin map draws on, and the attribution it must show. */
 export interface MapTiles {
@@ -228,6 +229,7 @@ export const registerTrackerRoutes: FastifyPluginAsync<TrackerRoutesConfig> = as
           fallbackAccuracyMeters: defaults.defaultAccuracyMeters,
           clusterMeters: entry?.clusterMeters ?? defaults.clusterMeters,
           breakRun: entry?.breakRun ?? defaults.breakRun,
+          weak: weakFixSettings(entry, defaults),
         }
       );
       return { tracker_id: tracker.id, name: tracker.name, ...estimate };
