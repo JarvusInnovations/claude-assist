@@ -155,7 +155,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, clusterMeters: 150, breakRun: 3 } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, clusterMeters: 150, breakRun: 3 } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -278,6 +278,18 @@ describe('rules file', () => {
     expect(() => parseRules({ trackers: [{ match: {} }] })).toThrow(RulesFileError);
   });
 
+  it('anchorFixes takes a whole number of at least 1, in defaults and in a tracker entry', () => {
+    expect(parseRules({}).defaults.anchorFixes).toBe(5);
+    expect(parseRules({ defaults: { anchorFixes: 1 } }).defaults.anchorFixes).toBe(1);
+    expect(parseRules({ defaults: { anchorFixes: 9 } }).defaults.anchorFixes).toBe(9);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, anchorFixes: 3 }] }).trackers[0]).toMatchObject({ anchorFixes: 3 });
+    expect(parseRules({ trackers: [{ match: { name: 'x' } }] }).trackers[0]!.anchorFixes).toBeUndefined();
+    for (const bad of [0, -1, -5, 2.5, 0.5, '5', null, true, [5], { n: 5 }, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => parseRules({ defaults: { anchorFixes: bad } })).toThrow(RulesFileError);
+      expect(() => parseRules({ trackers: [{ match: { name: 'x' }, anchorFixes: bad }] })).toThrow(RulesFileError);
+    }
+  });
+
   it('parses the shipped example', async () => {
     const example = await Bun.file(join(import.meta.dir, '..', 'EXAMPLE_rules.json')).json();
     const r = parseRules(example);
@@ -287,6 +299,7 @@ describe('rules file', () => {
       defaultAccuracyMeters: 150,
       staleHours: 24,
       jitterMeters: 75,
+      anchorFixes: 5,
       clusterMeters: 150,
       breakRun: 3,
     });

@@ -210,7 +210,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor | an **own** fix arrives | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes) | an **own** fix arrives | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -219,15 +219,25 @@ poll.
   `distance > radius + accuracy`, so an imprecise fix near the edge does not
   open it. A fix with no accuracy uses `defaultAccuracyMeters` (default 150).
 - **`stranger-ping`** is the "it is somewhere I did not leave it" alarm. The
-  **anchor** is the newest own fix. A tracker with no own fix on record uses its
-  oldest fix stored by the poll. The test is plain distance, `distance > jitterMeters`, with
+  **anchor** is where the owner's own phones last put the tracker: the
+  component-wise median of the newest `anchorFixes` own fixes (default 5, a
+  whole number of at least 1), that is the median of their latitudes and the
+  median of their longitudes, where an even count takes the mean of the two
+  middle values. A tracker with fewer own fixes uses the ones it has; one own
+  fix is the anchor by itself, so `anchorFixes: 1` makes the anchor the newest
+  own fix. The median is there because an owner's phone sometimes reports the
+  tracker from a stale location of its own: one stray own fix must not move the
+  anchor, or the next ordinary stranger's ping beside the tracker's real spot
+  raises a false alarm. A tracker with no own fix on record uses its oldest fix
+  stored by the poll. The test is plain distance, `distance > jitterMeters`, with
   no allowance for accuracy: the default is tight (75 meters) on purpose, and a
   false alarm is preferred to a missed one. It is on for every watched tracker
-  unless its entry says `"strangerPing": false`, and `jitterMeters` is set per
-  tracker or in `defaults`. While it is open, an other fix farther than
-  `jitterMeters` from the fix last announced is announced again at `interrupt`,
-  because the thing is moving. The body adds the distance from the anchor and
-  the anchor's age.
+  unless its entry says `"strangerPing": false`, and `jitterMeters` and
+  `anchorFixes` are set per tracker or in `defaults`. While it is open, an other
+  fix farther than `jitterMeters` from the fix last announced is announced again
+  at `interrupt`, because the thing is moving. The body adds the distance from
+  the anchor and the anchor's age, which is the age of the newest own fix it was
+  built from.
 - **`missing: true`** on a tracker's entry marks a thing known to be gone. Every
   new fix on it is announced once at `interrupt`, whoever reported it and
   wherever it is, and that is its only alert. A missing tracker raises no
@@ -298,7 +308,7 @@ The rules file is instance data and lives outside this repository. An
   ],
   "defaults": {
     "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75,
-    "clusterMeters": 150, "breakRun": 3
+    "anchorFixes": 5, "clusterMeters": 150, "breakRun": 3
   }
 }
 ```
