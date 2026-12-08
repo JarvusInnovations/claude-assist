@@ -55,32 +55,75 @@ trail. The app that reports is a separate repository and has its own plan.
 
 ## Validation
 
-- [ ] `bun test` in `packages/location` and `packages/trackers` passes with no
+- [x] `bun test` in `packages/location` and `packages/trackers` passes with no
       live database and no network.
-- [ ] A device registers, re-registers with a new token, and retires; a
+- [x] A device registers, re-registers with a new token, and retires; a
       retired or unknown device's position is `404`.
-- [ ] A position posts `201` once and `200` on replay; a time with no offset,
+- [x] A position posts `201` once and `200` on replay; a time with no offset,
       a time six minutes ahead, and an unknown `trigger` are each rejected.
-- [ ] A batch of positions stores the new ones and counts the replays.
-- [ ] `request()` sends one message per device with `push`, joins a pending
+- [x] A batch of positions stores the new ones and counts the replays.
+- [x] `request()` sends one message per device with `push`, joins a pending
       request and does not send a second, and marks the request answered when
       a position carries its id.
-- [ ] A request with no answer times out after `requestSeconds`; a late answer
+- [x] A request with no answer times out after `requestSeconds`; a late answer
       is stored and marks it answered.
-- [ ] `unregistered` from the requester clears the device's push; another
+- [x] `unregistered` from the requester clears the device's push; another
       error is recorded and the request is not pending.
-- [ ] With no key file the module boots, stores positions, and asks nothing.
-- [ ] Trackers, no location module: every existing with-owner test passes
+- [x] With no key file the module boots, stores positions, and asks nothing.
+- [x] Trackers, no location module: every existing with-owner test passes
       unchanged.
-- [ ] Trackers: an other fix beyond jitter, with a registered device whose
+- [x] Trackers: an other fix beyond jitter, with a registered device whose
       answering position passes the test, opens nothing and sends no
       notification.
-- [ ] Trackers: the same, with an answering position far away, opens at once
+- [x] Trackers: the same, with an answering position far away, opens at once
       on the answer and does not wait for the vendor hold.
-- [ ] Trackers: no answer within `requestSeconds` falls back to the vendor
+- [x] Trackers: no answer within `requestSeconds` falls back to the vendor
       hold and then opens.
-- [ ] Trackers: the same fix evaluated twice asks once.
-- [ ] Trackers: `withOwnerAsk: false` asks nothing and still uses registered
+- [x] Trackers: the same fix evaluated twice asks once.
+- [x] Trackers: `withOwnerAsk: false` asks nothing and still uses registered
       devices' stored positions in the test.
 - [ ] On the instance: a registered phone answers a real request, and
       `POST /location/requests?wait=20` returns its position.
+
+### How it was validated
+
+- `bun run test` in `packages/location` (35 pass; the Postgres file skips) and
+  `packages/trackers` (206 pass; the Postgres files skip): memory stores, a stub
+  requester, a stand-in `LocationService`, no network. The FCM requester is
+  tested against a stub fetch with a key pair made in the test: the JWT
+  verifies, the exchange and the message body are exact, `UNREGISTERED` throws
+  `unregistered`.
+- The Postgres files (`packages/location/src/store.integration.test.ts`,
+  `packages/trackers/src/migration-005.integration.test.ts`, and the existing
+  trackers migration tests) pass against a throwaway Postgres 18 container.
+- CI steps, one at a time: every package build in CI order through the server
+  build, `type-check:axi`, `check:skills`, and the test scripts of core,
+  location, trackers and the server.
+
+### Decisions
+
+- `fastify.location` also has `requests(ids)`, the current state of given
+  requests: trackers needs it to tell pending, answered and ended apart. Each
+  request carries `expires_at` and `status` (`pending`, `answered`,
+  `timed_out`, `failed`), worked out when read from `sent_at` and
+  `requestSeconds`; no column stores it.
+- Location devices count toward the vendor-style hold only when nothing was
+  asked for the fix. Once asked and nothing answered, the hold is on the
+  vendor's reporting devices only, as "Asking first" step 4 says.
+- The module asks even when the plain verdict is already a hold.
+- A device's position for the test is `nearest(device, fix_at,
+  withOwnerMinutes)`: one position, a tie going to the later.
+- Re-registering a retired device brings it back; a `PUT` without `push`
+  clears it. `GET /location/devices` lists registered devices only.
+- `device_id` and `request_id` must be UUIDs (`400`); `trigger: request` needs a
+  `request_id`; unknown body keys are ignored. A position naming an unknown
+  request, or another device's, is stored and answers nothing.
+- The batch form answers `200` with `{ stored, replayed, rejected }`, each
+  rejection `{ index, status, error }`; an empty list or more than 500 is `400`
+  whole.
+- `POST /location/requests` answers `200`; `wait` above 30 is `400`, and the
+  wait is also capped at `requestSeconds`.
+- Existing tests changed: two in `src/rules.test.ts` that spell out every
+  default gained `withOwnerAsk`, and the with-owner settings test covers it;
+  `migration-004.integration.test.ts` now applies 004 alone so later
+  migrations do not break it. No with-owner test changed.
