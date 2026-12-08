@@ -232,7 +232,12 @@ export interface ConditionEngineOptions {
   location?: LocationService | null;
   /** Told when requests were made for a fix of `trackerId`, so the caller can evaluate again when they end. */
   onAsked?: (trackerId: string, requests: LocationRequest[]) => void;
+  /** The longest an evaluation waits for the location module to send a request (default 15 s). */
+  askTimeoutMs?: number;
 }
+
+/** The longest an evaluation waits on `location.request()`. */
+export const ASK_TIMEOUT_MS = 15_000;
 
 /** The owner's phones and their positions around one fix, split by where they come from. */
 interface OwnerEvidence {
@@ -246,6 +251,7 @@ interface OwnerEvidence {
 export class ConditionEngine {
   private readonly location: LocationService | null;
   private readonly onAsked: ConditionEngineOptions['onAsked'];
+  private readonly askTimeoutMs: number;
   /** Evaluations run one at a time: a poll and an answering position never interleave. */
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -257,6 +263,7 @@ export class ConditionEngine {
   ) {
     this.location = options.location ?? null;
     this.onAsked = options.onAsked;
+    this.askTimeoutMs = options.askTimeoutMs ?? ASK_TIMEOUT_MS;
   }
 
   /**
@@ -400,39 +407,30 @@ export class ConditionEngine {
 
     const anchor = anchorPoint ? anchorInfo(anchorPoint, newest) : null;
     const pingCtx: Context = { ...ctx, anchor };
-    const evidence = withOwner.withOwner ? await this.ownerEvidence(newest, phones, withOwner) : null;
-    const plain = (): WithOwnerVerdict =>
-      evidence
-        ? withOwnerVerdict(
-            newest,
-            [...evidence.vendorPhones, ...evidence.devicePhones],
-            [...evidence.vendorFixes, ...evidence.deviceFixes],
-            withOwner,
-            ctx.now
-          )
-        : { kind: 'no' };
+    const withOwnerClose = (v: Extract<WithOwnerVerdict, { kind: 'with' }>): Context => ({
+      ...ctx,
+      withOwner: {
+        distanceMeters: v.distanceMeters,
+        dtSeconds: v.dtSeconds,
+        phoneAfter: v.phoneAt.getTime() > newest.fix_at.getTime(),
+      },
+    });
 
     if (!open) {
       const beyond = anchor !== null && anchor.distanceMeters > jitterMeters;
       if (!beyond) return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
-      // With the owner, or waiting for a fresher phone position: not yet.
-      const v = await this.askFirst(tracker, newest, evidence, withOwner, plain(), ctx.now);
+      // With the owner, or waiting for a fresher phone position or an answer: not yet.
+      const v = await this.askFirst(tracker, newest, phones, withOwner, ctx.now);
       return this.apply(tracker, 'stranger-ping', v.kind === 'no' ? 'open' : 'keep', pingCtx, summary);
     }
 
     // Open, and the newest (other) fix is next to one of the owner's phones:
     // close. Checked on every evaluation, so one opened before this test
     // existed closes on the next poll.
-    const v0 = plain();
-    if (v0.kind === 'with') {
-      const v = v0;
-      const close: WithOwnerClose = {
-        distanceMeters: v.distanceMeters,
-        dtSeconds: v.dtSeconds,
-        phoneAfter: v.phoneAt.getTime() > newest.fix_at.getTime(),
-      };
-      return this.apply(tracker, 'stranger-ping', 'closed', { ...ctx, withOwner: close }, summary);
-    }
+    const v0 = withOwner.withOwner
+      ? this.plainVerdict(newest, await this.ownerEvidence(newest, phones, withOwner), withOwner, ctx.now)
+      : ({ kind: 'no' } as const);
+    if (v0.kind === 'with') return this.apply(tracker, 'stranger-ping', 'closed', withOwnerClose(v0), summary);
 
     // Open and announced: a later other fix beyond jitter from the fix last
     // announced is announced again at interrupt, because the thing is moving.
@@ -440,9 +438,11 @@ export class ConditionEngine {
       const lastId = open.announced_fix_id ?? open.opened_fix_id;
       const last: FixRow | null = lastId ? await this.store.getFix(lastId) : null;
       if (last && haversineMeters(newest, last) > jitterMeters) {
+        const v = await this.askFirst(tracker, newest, phones, withOwner, ctx.now);
+        // An answer put it next to the owner: close, as any with-owner fix does.
+        if (v.kind === 'with') return this.apply(tracker, 'stranger-ping', 'closed', withOwnerClose(v), summary);
         // Held for a fresher phone position, or for an answer: not yet.
-        const v = await this.askFirst(tracker, newest, evidence, withOwner, v0, ctx.now);
-        if (v.kind !== 'no') return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+        if (v.kind === 'hold') return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
         if (await this.deliver(message('move', 'stranger-ping', tracker, open, pingCtx), tracker, 'stranger-ping')) {
           await this.store.markAnnounced(open.id, ctx.now, newest.id);
           summary.notified++;
@@ -451,6 +451,17 @@ export class ConditionEngine {
       }
     }
     return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+  }
+
+  /** The with-owner verdict from what is stored: every phone, vendor and location, in the test and the hold. */
+  private plainVerdict(fix: FixRow, evidence: OwnerEvidence, settings: WithOwnerSettings, now: Date): WithOwnerVerdict {
+    return withOwnerVerdict(
+      fix,
+      [...evidence.vendorPhones, ...evidence.devicePhones],
+      [...evidence.vendorFixes, ...evidence.deviceFixes],
+      settings,
+      now
+    );
   }
 
   /**
@@ -488,52 +499,116 @@ export class ConditionEngine {
   }
 
   /**
-   * Asking first (specs/modules/trackers.md, "Asking first"). `plain` is the
-   * with-owner verdict from what is stored. When it is not `with`, the fix
-   * would alarm: ask the location module's devices once per fix, hold while a
-   * request is pending, and when every request has ended: an answer that
-   * passes was already seen by `plain`; an answer that does not opens now with
-   * no vendor hold; no answer leaves the hold on the vendor's reporting
-   * devices as it was.
+   * The with-owner verdict for an other fix F that would open or re-announce,
+   * asking first (specs/modules/trackers.md, "Asking first").
+   *
+   * The asks already made for F, and how each stands, are read BEFORE the
+   * phones' positions, so an answer stored in between is seen as a position
+   * (or leaves its request pending), never as "answered, and nothing passes".
+   *
+   * - The plain test over every stored phone position passes: with the owner.
+   * - F was asked about: an answering position is also tested on its own,
+   *   with the usual formula, so a nearer-in-time position cannot hide it.
+   *   Then: a request still pending holds; an answered one (none passing)
+   *   opens now, with no vendor hold; none answered leaves the hold on the
+   *   vendor's reporting devices.
+   * - F was not asked about: ask, unless asking is off, the location module
+   *   is absent, F's fix time is more than `withOwnerMinutes` before now (no
+   *   answer could fall inside the test's window), no device can be asked, or
+   *   every device that can be asked already has a position at or after F.
+   *   A request that does not come back from the location module within
+   *   `askTimeoutMs` counts as nothing asked.
    */
   private async askFirst(
     tracker: TrackerRow,
     fix: FixRow,
-    evidence: OwnerEvidence | null,
+    phones: TrackerRow[],
     settings: WithOwnerSettings,
-    plain: WithOwnerVerdict,
     now: Date
   ): Promise<WithOwnerVerdict> {
-    if (plain.kind === 'with' || !evidence || !settings.withOwnerAsk || !this.location) return plain;
+    if (!settings.withOwner) return { kind: 'no' };
+    const asking = settings.withOwnerAsk && this.location !== null;
 
-    let states: LocationRequest[];
-    try {
-      const asks = await this.store.locationAsks(fix.id);
-      if (asks.length > 0) {
-        states = await this.location.requests(asks.map((a) => a.request_id));
-      } else {
-        const askable = evidence.devices.filter((d) => d.can_ask);
-        if (askable.length === 0) return plain;
-        if (askable.every((d) => d.latest !== null && d.latest.at.getTime() >= fix.fix_at.getTime())) return plain;
-        states = await this.location.request(LOCATION_ASK_REASON);
-        if (states.length === 0) return plain;
+    // 1. The asks for F and their states, first.
+    let states: LocationRequest[] | null = null;
+    if (asking) {
+      try {
+        const asks = await this.store.locationAsks(fix.id);
+        if (asks.length > 0) states = await this.location!.requests(asks.map((a) => a.request_id));
+      } catch (err) {
+        this.log.warn({ err, tracker: tracker.id }, 'Trackers: could not read the location asks; deciding without them');
+        return this.plainVerdict(fix, await this.ownerEvidence(fix, phones, settings), settings, now);
+      }
+    }
+
+    // 2. Then the phones' positions.
+    const evidence = await this.ownerEvidence(fix, phones, settings);
+    const plain = this.plainVerdict(fix, evidence, settings, now);
+    if (plain.kind === 'with' || !asking) return plain;
+
+    if (states === null) {
+      // 3. Not asked yet: ask, when an answer could still count.
+      const windowMs = settings.withOwnerMinutes * 60_000;
+      if (now.getTime() - fix.fix_at.getTime() > windowMs) return plain;
+      const askable = evidence.devices.filter((d) => d.can_ask);
+      if (askable.length === 0) return plain;
+      if (askable.every((d) => d.latest !== null && d.latest.at.getTime() >= fix.fix_at.getTime())) return plain;
+      try {
+        const asked = await this.requestWithin(this.askTimeoutMs);
+        if (asked === 'timeout') {
+          this.log.warn(
+            { tracker: tracker.id, fix: fix.id, timeoutMs: this.askTimeoutMs },
+            'Trackers: the location module did not send the request in time; deciding without asking'
+          );
+          return plain;
+        }
+        if (asked.length === 0) return plain;
         await this.store.recordLocationAsks(
           fix.id,
-          states.map((r) => r.id),
+          asked.map((r) => r.id),
           now
         );
-        this.log.info({ tracker: tracker.id, fix: fix.id, requests: states.length }, 'Trackers: asked the owner’s devices before alarming');
-        this.onAsked?.(tracker.id, states);
+        this.log.info({ tracker: tracker.id, fix: fix.id, requests: asked.length }, 'Trackers: asked the owner’s devices before alarming');
+        this.onAsked?.(tracker.id, asked);
+        states = asked;
+      } catch (err) {
+        this.log.warn({ err, tracker: tracker.id }, 'Trackers: could not ask the location module; deciding without it');
+        return plain;
       }
-    } catch (err) {
-      this.log.warn({ err, tracker: tracker.id }, 'Trackers: could not ask the location module; deciding without it');
-      return plain;
+    }
+
+    // 4. Each answering position, tested on its own.
+    for (const r of states) {
+      if (r.status !== 'answered' || !r.position_id) continue;
+      const p = await this.location!.position(r.position_id).catch(() => null);
+      if (!p) continue;
+      const dtSeconds = Math.abs(p.at.getTime() - fix.fix_at.getTime()) / 1000;
+      const distanceMeters = haversineMeters(p, fix);
+      if (
+        dtSeconds <= settings.withOwnerMinutes * 60 &&
+        distanceMeters <= settings.withOwnerMeters + settings.withOwnerSpeed * dtSeconds
+      ) {
+        return { kind: 'with', distanceMeters, dtSeconds, phoneAt: p.at };
+      }
     }
 
     if (states.some((r) => r.status === 'pending')) return { kind: 'hold' };
     if (states.some((r) => r.status === 'answered')) return { kind: 'no' };
     // No answer: the hold as it was without asking, on the vendor's reporting devices.
     return withOwnerVerdict(fix, evidence.vendorPhones, evidence.vendorFixes, settings, now);
+  }
+
+  /** `location.request()`, or `timeout` when it has not come back within `ms`. */
+  private async requestWithin(ms: number): Promise<LocationRequest[] | 'timeout'> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), ms);
+    });
+    try {
+      return await Promise.race([this.location!.request(LOCATION_ASK_REASON), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The stranger-ping anchor: the median of the newest own fixes, else the oldest polled fix. */

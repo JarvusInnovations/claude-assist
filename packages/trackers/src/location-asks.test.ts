@@ -39,6 +39,11 @@ class FakeLocation implements LocationService {
   readonly positions: LocationPosition[] = [];
   readonly made: Array<LocationRequest & { answered_at: Date | null; position_id: string | null }> = [];
   requestCalls = 0;
+  devicesCalls = 0;
+  /** When set, request() never comes back (a hung push service). */
+  hang = false;
+  /** Called after requests() has read the states, before they are returned. */
+  afterRequestsRead: (() => void) | null = null;
   private readonly listeners = new Set<LocationPositionListener>();
   private seq = 0;
 
@@ -87,6 +92,7 @@ class FakeLocation implements LocationService {
   }
 
   async devices(): Promise<LocationDevice[]> {
+    this.devicesCalls++;
     return this.registered.map((d) => ({
       device_id: d.device_id,
       name: d.name,
@@ -110,8 +116,13 @@ class FakeLocation implements LocationService {
     return (await this.devices()).find((d) => d.device_id === deviceId)?.latest ?? null;
   }
 
+  async position(id: string): Promise<LocationPosition | null> {
+    return this.positions.find((p) => p.id === id) ?? null;
+  }
+
   async request(reason: string): Promise<LocationRequest[]> {
     this.requestCalls++;
+    if (this.hang) return new Promise(() => {});
     const out: LocationRequest[] = [];
     for (const d of this.registered.filter((x) => x.canAsk)) {
       const pending = this.made.find((r) => r.device_id === d.device_id && this.status(r).status === 'pending');
@@ -137,7 +148,11 @@ class FakeLocation implements LocationService {
   }
 
   async requests(ids: string[]): Promise<LocationRequest[]> {
-    return this.made.filter((r) => ids.includes(r.id)).map((r) => this.status(r));
+    const states = this.made.filter((r) => ids.includes(r.id)).map((r) => this.status(r));
+    const after = this.afterRequestsRead;
+    this.afterRequestsRead = null;
+    after?.();
+    return states;
   }
 
   on(_event: 'position', listener: LocationPositionListener): () => void {
@@ -148,13 +163,14 @@ class FakeLocation implements LocationService {
 
 interface SetupOptions {
   entry?: Partial<TrackerRuleEntry>;
+  askTimeoutMs?: number;
   /** Register the location module at all. */
   location?: boolean;
   /** A vendor reporting phone live 4 minutes before F, 3 km from the fix: the vendor hold applies. */
   vendorPending?: boolean;
 }
 
-async function setup({ entry = {}, location: withLocation = true, vendorPending = false }: SetupOptions = {}) {
+async function setup({ entry = {}, location: withLocation = true, vendorPending = false, askTimeoutMs }: SetupOptions = {}) {
   const clock = { now: F };
   const store = new MemoryTrackerStore();
   const sent: NotifyInput[] = [];
@@ -164,6 +180,7 @@ async function setup({ entry = {}, location: withLocation = true, vendorPending 
   const engine = new ConditionEngine(store, { send: async (i) => void sent.push(i) }, silentLog, {
     location: withLocation ? location : null,
     onAsked: (trackerId, requests) => void asked.push({ trackerId, requests }),
+    ...(askTimeoutMs !== undefined ? { askTimeoutMs } : {}),
   });
   const phone = await store.upsertTracker(
     { provider: 'tile', providerTrackerId: 'phone', name: 'EXAMPLE phone', kind: 'PHONE', isReporter: true },
@@ -397,6 +414,88 @@ describe('asking first', () => {
     await s.run(F);
     expect(s.location.requestCalls).toBe(0);
     expect(s.pings()).toHaveLength(1);
+  });
+
+  it('does not ask about a fix older than withOwnerMinutes: no answer could count', async () => {
+    const s = await setup();
+    // The vendor reported F late: the poll stores it 16 minutes after its fix time.
+    await s.tagFix(F, 800, STRANGER, after(F, 16 * MINUTE));
+    await s.run(after(F, 16 * MINUTE));
+    expect(s.location.requestCalls).toBe(0);
+    expect(s.pings()).toHaveLength(1);
+
+    // At exactly withOwnerMinutes it still asks.
+    const edge = await setup();
+    await edge.tagFix(F, 800, STRANGER, after(F, 15 * MINUTE));
+    await edge.run(after(F, 15 * MINUTE));
+    expect(edge.location.requestCalls).toBe(1);
+  });
+
+  it('tests the answering position itself: a nearer-in-time position cannot hide a passing answer', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    expect(s.location.requestCalls).toBe(1);
+    // A periodic position 10 s after F, far away (the nearest in time), then the answer 60 s after F, next to it.
+    s.location.report(DEVICE_A, after(F, 10 * SECOND), 5000);
+    s.clock.now = after(F, 60 * SECOND);
+    s.location.report(DEVICE_A, s.clock.now, 820, s.location.made[0]!.id);
+    await s.run(after(F, 60 * SECOND));
+    await s.run(after(F, 30 * MINUTE));
+    expect(s.pings()).toHaveLength(0);
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it('a passing answer to a re-announce ask closes the open condition', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    await s.run(after(F, 2 * MINUTE)); // timed out: opens
+    expect(s.openPings()).toHaveLength(1);
+    const F2 = at(2);
+    await s.tagFix(F2, 2000, STRANGER);
+    await s.run(F2);
+    s.location.report(DEVICE_A, after(F2, 30 * SECOND), 9000); // nearer in time, far
+    s.clock.now = after(F2, 90 * SECOND);
+    s.location.report(DEVICE_A, s.clock.now, 2010, s.location.made.at(-1)!.id);
+    await s.run(after(F2, 90 * SECOND));
+    expect(s.openPings()).toHaveLength(0);
+    expect(s.sent.at(-1)!.title).toBe('EXAMPLE bag: reported next to one of your own phones');
+  });
+
+  it('an answer stored between reading the asks and reading the positions does not open an alarm', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    s.clock.now = after(F, 5 * SECOND);
+    // The answer lands just after the asks are read as pending.
+    s.location.afterRequestsRead = () => void s.location.report(DEVICE_A, after(F, 5 * SECOND), 815, s.location.made[0]!.id);
+    await s.run(after(F, 5 * SECOND));
+    await s.run(after(F, 2 * MINUTE));
+    expect(s.pings()).toHaveLength(0);
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it('a location module that does not send in time counts as nothing asked', async () => {
+    const s = await setup({ askTimeoutMs: 50 });
+    s.location.hang = true;
+    await s.tagFix(F, 800, STRANGER);
+    const started = Date.now();
+    await s.run(F);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(s.location.requestCalls).toBe(1);
+    expect(s.store.locationAskRows).toHaveLength(0);
+    expect(s.pings()).toHaveLength(1);
+  });
+
+  it('reads the owner’s devices only for a fix that could alarm or an open condition', async () => {
+    const s = await setup();
+    await s.tagFix(F, 40, STRANGER); // within jitter of the anchor: nothing to decide
+    await s.run(F);
+    await s.tagFix(at(2), 0, OWN);
+    await s.run(at(2));
+    expect(s.location.devicesCalls).toBe(0);
+    expect(s.pings()).toHaveLength(0);
   });
 
   it('without the location module: nothing is asked and it opens as before', async () => {
