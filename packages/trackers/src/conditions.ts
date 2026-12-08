@@ -24,6 +24,12 @@
  *     that run, and it is never the anchor. While open, an other fix farther
  *     than `jitterMeters` from the fix last announced is announced again at
  *     interrupt: the thing is moving.
+ *   - With the owner (with-owner.ts): before stranger-ping opens or
+ *     re-announces on an other fix, one of the owner's phones with a stored
+ *     position plausibly next to that fix keeps it quiet, and closes one that
+ *     is open. When none is, but a phone was live just before the fix, opening
+ *     and re-announcing wait up to `withOwnerHoldMinutes` for a fresher phone
+ *     position.
  *   - `missing: true` on an entry marks a thing known to be gone. Its only
  *     alert is one interrupt per new fix. No stale, left-zone or stranger-ping
  *     is evaluated for it (any open one closes silently), and it never reminds.
@@ -50,6 +56,7 @@ import {
 } from './rules.js';
 import { classifyReporter, ownIdsFor, ownReporterIndex, type OwnReporters } from './reporters.js';
 import { isWeakTrailingOwnFix, weakFixSettings, type WeakFixSettings } from './weak-fix.js';
+import { ownerPhones, withOwnerSettings, withOwnerVerdict, type WithOwnerSettings, type WithOwnerVerdict } from './with-owner.js';
 
 /** Delivers one alert. Throws when delivery failed, so the announce is retried. */
 export interface AlertSink {
@@ -98,6 +105,14 @@ export interface BackAtAnchor {
   /** How many newest polled fixes were within `jitterMeters`. */
   fixes: number;
   jitterMeters: number;
+}
+
+/** Why a stranger-ping closed: the newest fix was next to one of the owner's phones. */
+export interface WithOwnerClose {
+  distanceMeters: number;
+  /** Seconds between the phone position and the fix; `phoneAfter` says which came first. */
+  dtSeconds: number;
+  phoneAfter: boolean;
 }
 
 /** The anchor itself, before any distance is taken. */
@@ -188,6 +203,7 @@ interface Context {
   zoneName: string | null;
   anchor?: AnchorInfo | null;
   back?: BackAtAnchor;
+  withOwner?: WithOwnerClose;
 }
 
 export class ConditionEngine {
@@ -245,6 +261,8 @@ export class ConditionEngine {
         entry?.anchorFixes ?? rules.defaults.anchorFixes,
         entry?.closeFixes ?? rules.defaults.closeFixes,
         weakFixSettings(entry, rules.defaults),
+        withOwnerSettings(entry, rules.defaults),
+        ownerPhones(tracker, trackers),
         own,
         base,
         summary
@@ -263,7 +281,10 @@ export class ConditionEngine {
    * stored when the tracker has no own fix (a history fix is never an anchor).
    * Weak trailing own fixes are left out of the median (see weak-fix.ts).
    * An open one closes on an own fix, or when the newest `closeFixes` polled
-   * fixes are back within `jitterMeters` of the anchor (isBackAtAnchor).
+   * fixes are back within `jitterMeters` of the anchor (isBackAtAnchor), or
+   * when the newest fix is an other fix with the owner (withOwnerVerdict).
+   * With the owner, or held for a fresher phone position, it neither opens nor
+   * re-announces.
    */
   private async strangerPing(
     tracker: TrackerRow,
@@ -272,6 +293,8 @@ export class ConditionEngine {
     anchorFixes: number,
     closeFixes: number,
     weak: WeakFixSettings,
+    withOwner: WithOwnerSettings,
+    phones: TrackerRow[],
     own: OwnReporters,
     ctx: Context,
     summary: EvaluationSummary
@@ -310,10 +333,27 @@ export class ConditionEngine {
 
     const anchor = anchorPoint ? anchorInfo(anchorPoint, newest) : null;
     const pingCtx: Context = { ...ctx, anchor };
+    const verdict = () => this.withOwnerVerdict(newest, phones, withOwner, ctx.now);
 
     if (!open) {
       const beyond = anchor !== null && anchor.distanceMeters > jitterMeters;
-      return this.apply(tracker, 'stranger-ping', beyond ? 'open' : 'keep', pingCtx, summary);
+      if (!beyond) return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+      // With the owner, or waiting for a fresher phone position: not yet.
+      const v = await verdict();
+      return this.apply(tracker, 'stranger-ping', v.kind === 'no' ? 'open' : 'keep', pingCtx, summary);
+    }
+
+    // Open, and the newest (other) fix is next to one of the owner's phones:
+    // close. Checked on every evaluation, so one opened before this test
+    // existed closes on the next poll.
+    const v = await verdict();
+    if (v.kind === 'with') {
+      const close: WithOwnerClose = {
+        distanceMeters: v.distanceMeters,
+        dtSeconds: v.dtSeconds,
+        phoneAfter: v.phoneAt.getTime() > newest.fix_at.getTime(),
+      };
+      return this.apply(tracker, 'stranger-ping', 'closed', { ...ctx, withOwner: close }, summary);
     }
 
     // Open and announced: a later other fix beyond jitter from the fix last
@@ -322,6 +362,8 @@ export class ConditionEngine {
       const lastId = open.announced_fix_id ?? open.opened_fix_id;
       const last: FixRow | null = lastId ? await this.store.getFix(lastId) : null;
       if (last && haversineMeters(newest, last) > jitterMeters) {
+        // Held for a fresher phone position: not yet.
+        if (v.kind === 'hold') return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
         if (await this.deliver(message('move', 'stranger-ping', tracker, open, pingCtx), tracker, 'stranger-ping')) {
           await this.store.markAnnounced(open.id, ctx.now, newest.id);
           summary.notified++;
@@ -330,6 +372,24 @@ export class ConditionEngine {
       }
     }
     return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+  }
+
+  /** The with-owner verdict for an other fix, from the phones' stored positions around it. */
+  private async withOwnerVerdict(
+    fix: FixRow,
+    phones: TrackerRow[],
+    settings: WithOwnerSettings,
+    now: Date
+  ): Promise<WithOwnerVerdict> {
+    if (!settings.withOwner || phones.length === 0) return { kind: 'no' };
+    const windowMs = settings.withOwnerMinutes * 60_000;
+    const t = fix.fix_at.getTime();
+    const phoneFixes = await this.store.fixesOfTrackersBetween(
+      phones.map((p) => p.id),
+      new Date(t - windowMs),
+      new Date(t + windowMs)
+    );
+    return withOwnerVerdict(fix, phones, phoneFixes, settings, now);
   }
 
   /** The stranger-ping anchor: the median of the newest own fixes, else the oldest polled fix. */
@@ -476,7 +536,13 @@ export function message(
   rule: RuleName,
   tracker: TrackerRow,
   condition: Pick<ConditionRow, 'opened_fix_id' | 'priority'>,
-  ctx: { now: Date; zoneName: string | null; anchor?: AnchorInfo | null; back?: BackAtAnchor }
+  ctx: {
+    now: Date;
+    zoneName: string | null;
+    anchor?: AnchorInfo | null;
+    back?: BackAtAnchor;
+    withOwner?: WithOwnerClose;
+  }
 ): NotifyInput {
   // Opening, a stranger-ping move and a missing tracker's new fix keep the
   // rule's priority; reminders and closes are notices.
@@ -504,6 +570,7 @@ export function message(
     if (transition === 'open') title = `${name}: another phone reported it ${away}`;
     else if (transition === 'move') title = `${name}: reported again, moved, ${away}`;
     else if (transition === 'remind') title = `${name}: last fix still from another phone, ${away}`;
+    else if (ctx.withOwner) title = `${name}: reported next to one of your own phones`;
     else if (ctx.back)
       title = `${name}: reported back within ${Math.round(ctx.back.jitterMeters)} m of its anchor by another phone`;
     else title = `${name}: your own phone reported it`;
@@ -536,6 +603,12 @@ export function message(
     } else {
       body += ` ${Math.round(ctx.anchor.distanceMeters)} m from its anchor, ${what}, ${anchorAge} old.`;
     }
+  }
+
+  if (rule === 'stranger-ping' && transition === 'close' && ctx.withOwner) {
+    const w = ctx.withOwner;
+    const gap = w.dtSeconds < 60 ? `${Math.round(w.dtSeconds)}s` : formatAge(w.dtSeconds * 1000);
+    body += ` One of your own phones was ${Math.round(w.distanceMeters)} m from this fix, at a position ${gap} ${w.phoneAfter ? 'after' : 'before'} it.`;
   }
 
   return { priority, title, body, ...(url ? { url, urlTitle: 'Map of last fix' } : {}) };

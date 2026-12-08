@@ -216,6 +216,14 @@ export class MemoryTrackerStore implements TrackerStore {
       .map((f) => ({ ...f, details: { ...f.details } }));
   }
 
+  async fixesOfTrackersBetween(trackerIds: string[], from: Date, to: Date): Promise<FixRow[]> {
+    if (trackerIds.length === 0) return [];
+    return this.fixes
+      .filter((f) => trackerIds.includes(f.tracker_id) && f.fix_at >= from && f.fix_at <= to)
+      .sort((a, b) => a.fix_at.getTime() - b.fix_at.getTime())
+      .map((f) => ({ ...f, details: { ...f.details } }));
+  }
+
   async learnOwnReporter(provider: string, reporterId: string, trackerId: string, at: Date): Promise<boolean> {
     if (this.ownReporters.some((r) => r.provider === provider && r.reporter_id === reporterId)) return false;
     this.ownReporters.push({ provider, reporter_id: reporterId, tracker_id: trackerId, first_seen_at: at });

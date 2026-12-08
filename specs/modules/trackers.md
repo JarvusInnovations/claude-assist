@@ -229,7 +229,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within `jitterMeters` of the anchor | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within `jitterMeters` of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -278,6 +278,52 @@ poll.
   ordinary close: one `notice` if the open had been announced, saying that
   another phone reported it back within `jitterMeters` of its anchor. After it
   closes, a later other fix beyond `jitterMeters` opens a new one as usual.
+- **With the owner.** When the owner carries a tracker somewhere new and the
+  owner's phone has not reported it for a while, a stranger's phone can report
+  it at the new place, beside the owner. So before `stranger-ping` opens on an
+  other fix F, and before an open one is re-announced as moved, the module asks
+  whether the tracker is **with the owner**. The owner's phones are the
+  reporting devices of the same provider (trackers with `is_reporter`, never
+  the tracker itself); a phone-kind tracker without `is_reporter` (someone
+  else's phone shared into the account) is not one. A phone's positions are
+  its stored fixes, `poll` or `history`: the poll stores them for every listed
+  tracker, watched or not, so the phones need no rules entry. A position's
+  time is its `fix_at`, the time the vendor gives for the phone's own location,
+  as for any fix, never the time the poll saw it.
+  - **The test.** A phone's position lags the phone, which may be moving with
+    the owner, so the test allows for travel. For each phone take its stored
+    position P nearest in time to F (before or after), with
+    `dt = |F.fix_at - P.fix_at|` in seconds. The tracker is with the owner when,
+    for some phone, `dt <= withOwnerMinutes * 60` and
+    `distance(P, F) <= withOwnerMeters + withOwnerSpeed * dt`. Defaults:
+    `withOwnerMeters` 75 (the default `jitterMeters`), `withOwnerMinutes` 15,
+    `withOwnerSpeed` 5 meters per second. Plain distance, no allowance for
+    accuracy.
+  - **The hold.** When the test fails but a phone was live just before F, a
+    fresher position from it may be about to arrive. A phone is **pending** for
+    F when it has a position no more than `withOwnerMinutes` before F and none
+    at or after F. While some phone is pending, the module waits: it neither
+    opens nor re-announces on F. The wait ends when a pending phone's position
+    at or after F is stored (the test runs again with it, and decides), or when
+    `withOwnerHoldMinutes` (default 5, 0 turns the hold off) have passed since F
+    was first evaluated, taken as F's `observed_at`, when the poll stored it.
+    Then it opens. The hold is worked out from stored fixes on each evaluation,
+    so it survives restarts and needs no state of its own. With no phone
+    position in the `withOwnerMinutes` before F there is no hold. The cost: an
+    alarm can be late by up to `withOwnerHoldMinutes` when an owner's phone was
+    recently live.
+  - When the tracker is with the owner, no `stranger-ping` opens and an open
+    one is not re-announced. Being with the owner also closes an open one: when
+    the newest fix is an other fix and passes the test, the condition closes
+    through the ordinary close, with one `notice` if it had been announced,
+    saying the tracker was reported next to one of the owner's phones. This
+    clears an alarm opened before the test existed on the next evaluation. The
+    hold never closes anything.
+  - Nothing else changes: the anchor, the other two closes, `missing`, `stale`
+    and `left-zone` are as above. `withOwner: false` turns all of this off.
+    `withOwner`, `withOwnerMeters`, `withOwnerMinutes`, `withOwnerSpeed` (each
+    a number above 0) and `withOwnerHoldMinutes` (0 or more) are set per
+    tracker or in `defaults`.
 - **`missing: true`** on a tracker's entry marks a thing known to be gone. Every
   new fix on it is announced once at `interrupt`, whoever reported it and
   wherever it is, and that is its only alert. A missing tracker raises no
@@ -350,7 +396,8 @@ The rules file is instance data and lives outside this repository. An
     "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75,
     "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3,
     "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10,
-    "weakWindowMinutes": 30
+    "weakWindowMinutes": 30, "withOwner": true, "withOwnerMeters": 75,
+    "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerHoldMinutes": 5
   }
 }
 ```

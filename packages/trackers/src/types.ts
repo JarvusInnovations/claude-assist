@@ -186,6 +186,16 @@ export interface TrackerRuleEntry {
   weakDropDb?: number;
   /** Weak trailing: the earlier own fixes compared are at most this many minutes older. */
   weakWindowMinutes?: number;
+  /** false turns the with-owner test and hold off for stranger-ping; falls back to defaults. */
+  withOwner?: boolean;
+  /** With-owner: base distance in meters between a phone position and the other fix. */
+  withOwnerMeters?: number;
+  /** With-owner: a phone position counts only this many minutes either side of the fix. */
+  withOwnerMinutes?: number;
+  /** With-owner: travel allowance, meters per second of time between the two. */
+  withOwnerSpeed?: number;
+  /** With-owner: how long an open may wait for a fresher phone position; 0 turns the hold off. */
+  withOwnerHoldMinutes?: number;
 }
 
 export interface RulesDefaults {
@@ -201,6 +211,11 @@ export interface RulesDefaults {
   weakRssi: number;
   weakDropDb: number;
   weakWindowMinutes: number;
+  withOwner: boolean;
+  withOwnerMeters: number;
+  withOwnerMinutes: number;
+  withOwnerSpeed: number;
+  withOwnerHoldMinutes: number;
 }
 
 export interface Rules {
@@ -222,4 +237,9 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   weakRssi: -88,
   weakDropDb: 10,
   weakWindowMinutes: 30,
+  withOwner: true,
+  withOwnerMeters: 75,
+  withOwnerMinutes: 15,
+  withOwnerSpeed: 5,
+  withOwnerHoldMinutes: 5,
 };
