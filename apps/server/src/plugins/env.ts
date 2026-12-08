@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
  * JSON Schema for environment variable validation
  * All env vars must be defined here with types, defaults, and validation
  */
-const schema = {
+export const envSchema = {
   type: 'object',
   required: ['DATABASE_URL'],
   properties: {
@@ -356,8 +356,9 @@ const schema = {
     // specs/modules/location.md. Path to the service account key file the fcm
     // requester signs with. Unset ⇒ devices register and report, nothing is asked.
     LOCATION_FCM_SERVICE_ACCOUNT_FILE: { type: 'string' },
-    // How long a location request stays pending, and the push message's TTL.
-    LOCATION_REQUEST_SECONDS: { type: 'number', minimum: 1, default: 60 },
+    // How long a location request stays pending, and the push message's TTL
+    // (1 to 600 seconds).
+    LOCATION_REQUEST_SECONDS: { type: 'number', minimum: 1, maximum: 600, default: 60 },
 
     // Briefing module (daily briefing + join-required meeting alerts)
     ENABLE_BRIEFING: { type: 'boolean', default: true },
@@ -792,7 +793,7 @@ export default fp(
   async (fastify: FastifyInstance) => {
     await fastify.register(fastifyEnv, {
       confKey: 'config',
-      schema,
+      schema: envSchema,
       dotenv: true,
       ajv: {
         customOptions(ajvInstance) {
