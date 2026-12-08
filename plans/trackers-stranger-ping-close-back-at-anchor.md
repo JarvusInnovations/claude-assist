@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-weak-trailing-own-fix]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 293
 ---
 
 # Plan: Close stranger-ping when later fixes are back at the anchor
