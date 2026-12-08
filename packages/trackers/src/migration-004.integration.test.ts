@@ -56,8 +56,10 @@ maybeDescribe('migration 004 on a database that already holds fixes', () => {
         FROM generate_series(1, ${BULK_FIXES}) AS g
     `;
 
+    // Then 004 alone; later migrations have their own tests.
+    await copyFile(join(MIGRATIONS, '004-trackers-history.sql'), join(before004, '004-trackers-history.sql'));
     const started = performance.now();
-    expect(await runMigrations(sql, { migrationsDir: MIGRATIONS, schema: 'trackers' })).toEqual([
+    expect(await runMigrations(sql, { migrationsDir: before004, schema: 'trackers' })).toEqual([
       '004-trackers-history.sql',
     ]);
     migrationMs = performance.now() - started;

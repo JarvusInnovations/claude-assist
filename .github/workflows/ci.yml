@@ -85,6 +85,9 @@ jobs:
       - name: Build screen
         run: bun run --filter @jarvus/claude-assist-screen build
 
+      - name: Build location
+        run: bun run --filter @jarvus/claude-assist-location build
+
       - name: Build trackers
         run: bun run --filter @jarvus/claude-assist-trackers build
 

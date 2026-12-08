@@ -21,6 +21,7 @@ import ledgerPlugin from '@jarvus/claude-assist-ledger';
 import approvalsPlugin from '@jarvus/claude-assist-approvals';
 import invokerPlugin from '@jarvus/claude-assist-invoker';
 import financePlugin from '@jarvus/claude-assist-finance';
+import locationPlugin from '@jarvus/claude-assist-location';
 import trackersPlugin from '@jarvus/claude-assist-trackers';
 import { registerScreenRoutes } from '@jarvus/claude-assist-screen';
 import { join, dirname } from 'node:path';
@@ -743,10 +744,24 @@ await fastify.register(
       api.log.info('Slack urgency module disabled');
     }
 
+    // Location module — the owner's own devices report their positions and
+    // can be asked for a fresh one. MUST register before trackers, which reads
+    // fastify.location at registration. Always registered: with no service
+    // account key file it stores positions and asks nothing.
+    await api.register(locationPlugin, {
+      migrationsDir: join(__dirname, '../../../packages/location/migrations'),
+      disableMigrations: fastify.config.DISABLE_MIGRATIONS,
+      locationConfig: {
+        fcmServiceAccountFile: fastify.config.LOCATION_FCM_SERVICE_ACCOUNT_FILE,
+        requestSeconds: fastify.config.LOCATION_REQUEST_SECONDS,
+      },
+    });
+
     // Trackers module — Bluetooth tracker location log with stale / left-zone
     // alerts. Registered after notify (alerts go through fastify.notify and the
-    // poll beats fastify.heartbeats). Always registered: with no vendor
-    // credentials it keeps its read routes and schedules nothing.
+    // poll beats fastify.heartbeats) and after location (its devices join the
+    // with-owner test). Always registered: with no vendor credentials it keeps
+    // its read routes and schedules nothing.
     await api.register(trackersPlugin, {
       migrationsDir: join(__dirname, '../../../packages/trackers/migrations'),
       disableMigrations: fastify.config.DISABLE_MIGRATIONS,

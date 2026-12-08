@@ -13,6 +13,7 @@ import type {
   AlertPriority,
   ConditionRow,
   FixRow,
+  LocationAskRow,
   OwnReporterRow,
   ProviderFix,
   RuleName,
@@ -24,6 +25,7 @@ export class MemoryTrackerStore implements TrackerStore {
   readonly fixes: FixRow[] = [];
   readonly conditions: ConditionRow[] = [];
   readonly ownReporters: OwnReporterRow[] = [];
+  readonly locationAskRows: LocationAskRow[] = [];
   readonly clientIds = new Map<string, string>();
 
   async ensureClientId(provider: string, mint: () => string): Promise<string> {
@@ -232,6 +234,24 @@ export class MemoryTrackerStore implements TrackerStore {
 
   async listOwnReporters(): Promise<OwnReporterRow[]> {
     return this.ownReporters.map((r) => ({ ...r }));
+  }
+
+  async locationAsks(fixId: string): Promise<LocationAskRow[]> {
+    return this.locationAskRows
+      .filter((a) => a.fix_id === fixId)
+      .sort((a, b) => a.asked_at.getTime() - b.asked_at.getTime() || a.request_id.localeCompare(b.request_id))
+      .map((a) => ({ ...a }));
+  }
+
+  async recordLocationAsks(fixId: string, requestIds: string[], at: Date): Promise<void> {
+    for (const requestId of requestIds) {
+      if (this.locationAskRows.some((a) => a.fix_id === fixId && a.request_id === requestId)) continue;
+      this.locationAskRows.push({ fix_id: fixId, request_id: requestId, asked_at: at });
+    }
+  }
+
+  async fixIdsForLocationRequest(requestId: string): Promise<string[]> {
+    return this.locationAskRows.filter((a) => a.request_id === requestId).map((a) => a.fix_id);
   }
 
   async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {

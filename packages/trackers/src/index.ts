@@ -11,9 +11,15 @@
  * heartbeat on success only, so a poller that stops being able to ask is
  * reported by staleness, never confused with a tracker that went quiet.
  *
+ * With the location module present (`fastify.location`), its registered
+ * devices are owner phones in the with-owner test, and stranger-ping asks
+ * them for a fresh position before it alarms: an answering position, or the
+ * end of a request's pending time, evaluates that tracker at once.
+ *
  * Degrade, don't fail: no credentials → routes only, nothing scheduled; no
  * rules file → poll and store, raise nothing; no notifier → poll, store and
- * record conditions, alerts off. Each says so once at boot.
+ * record conditions, alerts off; no location module → the vendor's phones
+ * only, nothing asked. Each says so once at boot.
  */
 
 import type { FastifyInstance } from 'fastify';
@@ -21,6 +27,8 @@ import type postgres from 'postgres';
 import {
   createPlugin,
   type HeartbeatRegistry,
+  type LocationRequest,
+  type LocationService,
   type NotifyDispatcher,
   type PluginOptions,
   type Scheduler,
@@ -30,7 +38,7 @@ import { ConditionEngine, type AlertSink } from './conditions.js';
 import { TrackerHistory } from './history.js';
 import { TrackerPoller } from './poller.js';
 import { TileProvider } from './providers/tile.js';
-import { RulesFile } from './rules-file.js';
+import { RulesFile, type RulesSource } from './rules-file.js';
 import { DEFAULT_MAP_TILES, registerTrackerRoutes } from './routes.js';
 import { PgTrackerStore, type TrackerStore } from './store.js';
 import type { TrackerProvider } from './types.js';
@@ -41,6 +49,7 @@ declare module 'fastify' {
     scheduler: Scheduler;
     notify?: NotifyDispatcher;
     heartbeats?: HeartbeatRegistry;
+    location?: LocationService;
   }
 }
 
@@ -137,7 +146,13 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
 
   const minutes = config.pollMinutes ?? DEFAULT_POLL_MINUTES;
   const threshold = heartbeatThreshold(minutes);
-  const engine = new ConditionEngine(store, sink, fastify.log);
+  const location = fastify.location ?? null;
+  const asks = new AskFollowUp(store, rules, fastify.log);
+  const engine = new ConditionEngine(store, sink, fastify.log, {
+    location,
+    onAsked: (trackerId, requests) => asks.scheduleEnd(trackerId, requests),
+  });
+  asks.engine = engine;
   const poller = new TrackerPoller(
     providers,
     store,
@@ -152,6 +167,21 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
   if (config.disableSync) {
     fastify.log.info('Trackers: polling disabled via config; routes only');
     return;
+  }
+
+  // Asking first: an answering position evaluates its tracker at once, and a
+  // timer evaluates it when the request's pending time ends. Only while the
+  // poll runs, because only then do the rules.
+  if (location) {
+    const off = location.on('position', (p) => {
+      if (p.request_id) asks.answered(p.request_id);
+    });
+    fastify.addHook('onClose', async () => {
+      off();
+      asks.stop();
+    });
+  } else {
+    fastify.log.info('Trackers: no location module; the vendor’s phones only, nothing is asked');
   }
 
   // A poller that silently dies is the failure this module exists to catch in
@@ -209,10 +239,79 @@ export default createPlugin('trackers', async (fastify: FastifyInstance, options
       historyHours: historyOn ? historyHours : 0,
       rules: Boolean(rules),
       alerts: Boolean(sink),
+      location: Boolean(location),
     },
     'Trackers module loaded'
   );
 });
+
+/** Slack after a request's pending time ends before the timer evaluates, so it reads as ended. */
+const ASK_TIMER_SLACK_MS = 1000;
+
+/**
+ * What follows a location ask: evaluate the tracker when an answering
+ * position arrives, and once more when the request's pending time ends. A
+ * restart loses the timers and nothing else; the asks are rows.
+ */
+export class AskFollowUp {
+  engine: ConditionEngine | null = null;
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+
+  constructor(
+    private readonly store: TrackerStore,
+    private readonly rules: RulesSource | null,
+    private readonly log: FastifyInstance['log'],
+    private readonly now: () => Date = () => new Date()
+  ) {}
+
+  /** One timer for the end of the latest pending request's time. */
+  scheduleEnd(trackerId: string, requests: LocationRequest[]): void {
+    const pending = requests.filter((r) => r.status === 'pending');
+    if (pending.length === 0) return;
+    const end = Math.max(...pending.map((r) => r.expires_at.getTime()));
+    const delay = Math.max(0, end - this.now().getTime()) + ASK_TIMER_SLACK_MS;
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      void this.evaluate(trackerId);
+    }, delay);
+    timer.unref?.();
+    this.timers.add(timer);
+  }
+
+  /** A position answering `requestId` was stored: evaluate the trackers it was asked for. */
+  async answered(requestId: string): Promise<void> {
+    try {
+      const fixIds = await this.store.fixIdsForLocationRequest(requestId);
+      const trackerIds = new Set<string>();
+      for (const id of fixIds) {
+        const fix = await this.store.getFix(id);
+        if (fix) trackerIds.add(fix.tracker_id);
+      }
+      for (const id of trackerIds) await this.evaluate(id);
+    } catch (err) {
+      this.log.warn({ err }, 'Trackers: could not evaluate on an answering position');
+    }
+  }
+
+  async evaluate(trackerId: string): Promise<void> {
+    if (!this.engine || !this.rules) return;
+    try {
+      const rules = await this.rules.current();
+      if (!rules) return;
+      const summary = await this.engine.evaluate(await this.store.listTrackers(), rules, this.now(), new Set([trackerId]));
+      if (summary.notified > 0 || summary.opened > 0 || summary.closed > 0) {
+        this.log.info({ tracker: trackerId, summary }, 'Trackers: evaluated after a location ask');
+      }
+    } catch (err) {
+      this.log.warn({ err, tracker: trackerId }, 'Trackers: evaluation after a location ask failed');
+    }
+  }
+
+  stop(): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+  }
+}
 
 export * from './types.js';
 export {
@@ -229,7 +328,15 @@ export { PgTrackerStore, type TrackerStore } from './store.js';
 export { MemoryTrackerStore } from './memory-store.js';
 export { TrackerPoller, type PollResult } from './poller.js';
 export { TrackerHistory, HISTORY_BACKFILL_MS, HISTORY_OVERLAP_MS, type HistoryResult, type HistoryFailure } from './history.js';
-export { ConditionEngine, RULE_PRIORITY, type AlertSink, type EvaluationSummary } from './conditions.js';
+export {
+  ConditionEngine,
+  RULE_PRIORITY,
+  LOCATION_ASK_REASON,
+  locationPhoneId,
+  type AlertSink,
+  type ConditionEngineOptions,
+  type EvaluationSummary,
+} from './conditions.js';
 export { RulesFile, RulesFileError, parseRules, type RulesSource } from './rules-file.js';
 export { haversineMeters, zoneVerdict, isStale, matchRule } from './rules.js';
 export { registerTrackerRoutes, DEFAULT_MAP_TILES, type MapTiles, type TrackerRoutesConfig } from './routes.js';

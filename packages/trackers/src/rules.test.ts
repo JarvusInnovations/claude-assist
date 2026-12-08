@@ -155,7 +155,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5 } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5, withOwnerAsk: true } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -309,6 +309,7 @@ describe('rules file', () => {
       withOwnerMinutes: 15,
       withOwnerSpeed: 5,
       withOwnerHoldMinutes: 5,
+      withOwnerAsk: true,
     });
     const set = {
       withOwner: false,
@@ -316,6 +317,7 @@ describe('rules file', () => {
       withOwnerMinutes: 10,
       withOwnerSpeed: 2.5,
       withOwnerHoldMinutes: 0,
+      withOwnerAsk: false,
     };
     expect(parseRules({ defaults: set }).defaults).toMatchObject(set);
     expect(parseRules({ trackers: [{ match: { name: 'x' }, ...set }] }).trackers[0]).toMatchObject(set);
@@ -328,6 +330,7 @@ describe('rules file', () => {
       withOwnerMinutes: [0, -1, '15', null, true, Number.NaN],
       withOwnerSpeed: [0, -5, '5', null, true, Number.NaN],
       withOwnerHoldMinutes: [-1, -0.5, '5', null, true, Number.NaN],
+      withOwnerAsk: [0, 1, 'false', null, []],
     };
     for (const [key, values] of Object.entries(bad)) {
       for (const value of values) {
@@ -392,6 +395,7 @@ describe('rules file', () => {
       withOwnerMinutes: 15,
       withOwnerSpeed: 5,
       withOwnerHoldMinutes: 5,
+      withOwnerAsk: true,
     });
     expect(r.trackers[1]).toMatchObject({ jitterMeters: 40 });
     expect(r.trackers[2]).toMatchObject({ strangerPing: false });

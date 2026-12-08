@@ -229,7 +229,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within `jitterMeters` of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within `jitterMeters` of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -324,6 +324,49 @@ poll.
     `withOwner`, `withOwnerMeters`, `withOwnerMinutes`, `withOwnerSpeed` (each
     a number above 0) and `withOwnerHoldMinutes` (0 or more) are set per
     tracker or in `defaults`.
+  - **The owner's own devices.** When the location module is present
+    (`specs/modules/location.md`), every device registered there is one of the
+    owner's phones in this test, for every provider's trackers, next to that
+    provider's reporting devices. Its positions are its location positions, and
+    a position's time is its `at`. The test does not change.
+  - **Asking first.** A registered device can be asked for a fresh position, so
+    when the test fails for an other fix F that would open `stranger-ping` or
+    re-announce an open one, the module asks before it alarms.
+    1. It calls `fastify.location.request('trackers:stranger-ping')` once per
+       fix, and keeps the request ids with F's id in
+       `trackers.location_asks`. A later evaluation of the same F asks nothing.
+       It does not ask when every device that can be asked already has a
+       position at or after F's `fix_at`, or when no device can be asked.
+       It does not ask about a fix older than `withOwnerMinutes` either: no
+       answer could fall inside the test's window, so it decides as if nothing
+       were asked. And it never waits on the asking itself for more than 15
+       seconds; past that it logs a warning and decides as if nothing were
+       asked.
+    2. While a request for F is pending, the module holds as above: it neither
+       opens nor re-announces on F.
+    3. When a position answering one of F's requests is stored, the module
+       evaluates that tracker at once and does not wait for the next poll.
+    4. When every request for F is answered or has timed out, the outcome
+       stands. An answering position is tested itself, with the same formula
+       and `dt` from F's `fix_at` to its `at`, next to the nearest-in-time
+       position, so a nearer periodic position cannot hide it. Some device's
+       position passes the test: the tracker is with the owner, and an open
+       condition closes as above. At least one request was answered and none passes: the condition
+       opens or re-announces now, and the module no longer holds for the
+       vendor's reporting devices on this fix, because an answered request is
+       fresher than anything the vendor will send. No request was answered:
+       the hold is what it was without asking, on the vendor's reporting
+       devices and `withOwnerHoldMinutes`.
+    5. The module sets a one-shot timer for the end of the request's pending
+       time and evaluates the tracker then. A restart loses the timer and
+       nothing else: the asks are rows, and the next poll evaluates with them.
+
+    The cost: with a device registered and reachable, an alarm on a tracker
+    that really left without the owner is late by the time the phone takes to
+    answer, a few seconds as a rule, and by the location module's
+    `requestSeconds` at most when the phone does not answer.
+    `withOwnerAsk: false`, per tracker or in `defaults`, turns asking off and
+    leaves the registered devices in the test.
 - **`missing: true`** on a tracker's entry marks a thing known to be gone. Every
   new fix on it is announced once at `interrupt`, whoever reported it and
   wherever it is, and that is its only alert. A missing tracker raises no
@@ -354,6 +397,7 @@ Schema `trackers`.
 | `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, the fix that opened it, and `announced_fix_id`, the fix the last announcement was about. A `missing` flag is kept as a `missing` row here, open while the flag is set |
 | `trackers.provider_state` | one row per provider: the stable client id |
 | `trackers.own_reporters` | one row per `(provider, reporter_id)` seen on a reporting device's own fix, with the tracker it came from and `first_seen_at` |
+| `trackers.location_asks` | one row per `(fix_id, request_id)`: the location requests made before alarming on that fix, and `asked_at` |
 
 `trackers.trackers` also holds `is_reporter`.
 
