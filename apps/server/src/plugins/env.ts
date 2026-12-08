@@ -352,6 +352,13 @@ const schema = {
     TRACKERS_MAP_TILE_URL: { type: 'string' },
     TRACKERS_MAP_TILE_ATTRIBUTION: { type: 'string' },
 
+    // --- Location module (the owner's devices report their own positions) ---
+    // specs/modules/location.md. Path to the service account key file the fcm
+    // requester signs with. Unset ⇒ devices register and report, nothing is asked.
+    LOCATION_FCM_SERVICE_ACCOUNT_FILE: { type: 'string' },
+    // How long a location request stays pending, and the push message's TTL.
+    LOCATION_REQUEST_SECONDS: { type: 'number', minimum: 1, default: 60 },
+
     // Briefing module (daily briefing + join-required meeting alerts)
     ENABLE_BRIEFING: { type: 'boolean', default: true },
     BRIEFING_DISABLE: { type: 'boolean', default: false },
@@ -688,6 +695,10 @@ declare module 'fastify' {
       TRACKERS_DISABLE_SYNC: boolean;
       TRACKERS_MAP_TILE_URL?: string;
       TRACKERS_MAP_TILE_ATTRIBUTION?: string;
+
+      // Location module
+      LOCATION_FCM_SERVICE_ACCOUNT_FILE?: string;
+      LOCATION_REQUEST_SECONDS: number;
 
       // Briefing module
       ENABLE_BRIEFING: boolean;

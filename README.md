@@ -133,6 +133,8 @@ packages/
   kitchen/        # Consumption journal, inventory, receipts, recipes
   training/       # Weekly adaptive training plans, gated on async approval
   finance/        # Personal ledger mirror + monthly review batch (opt-in)
+  location/       # The owner's devices report positions; asked for a fresh one
+  trackers/       # Bluetooth tracker location log + stale/left-zone/stranger alerts
   notify/         # Notification dispatcher + heartbeat/coverage registry
   ledger/         # Derived audit ledger over ingested tool calls
   pages/          # Publish interactive HTML, collect structured responses
@@ -183,7 +185,7 @@ POST /api/approvals/:id/resolve     # Approve / deny / answer one
 
 Each module registers its own surface beneath `/api` as well — `/api/sessions`,
 `/api/emails`, `/api/capture`, `/api/kitchen`, `/api/training`, `/api/ledger`,
-`/api/pages`, `/api/finance`, `/api/screen`. See
+`/api/pages`, `/api/finance`, `/api/screen`, `/api/trackers`, `/api/location`. See
 the module's `src/routes.ts` for its endpoints.
 
 ## Docker
