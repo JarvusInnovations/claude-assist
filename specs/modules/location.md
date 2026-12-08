@@ -29,12 +29,15 @@ A device is a phone or tablet that reports its own position.
 - The app picks a stable `device_id` (a UUID it generates once) and registers
   with `PUT /location/devices/:device_id`, body
   `{ name, platform, push?: { kind, token } }`. The call is an upsert: the app
-  repeats it whenever its push token changes.
+  repeats it whenever its push token changes. `device_id` must be a UUID.
+  `201` when the device is new, `200` when it was known. A call without `push`
+  clears it.
 - `push` says how the module can ask this device for a position (see "Asking
   for a position"). A device without it still reports on its own schedule and
   is never asked.
 - `DELETE /location/devices/:device_id` retires the device: it stops being
   asked and stops counting as one of the owner's devices. Its positions stay.
+  Registering it again brings it back.
 - Nothing about a device is configured on the instance. A device exists because
   it registered.
 
@@ -67,10 +70,14 @@ person's device, and a deployment that wants one needs a spec change first.
   `altitude_meters`, `speed_mps` and `heading_degrees` are stored when sent.
 - An unregistered or retired `device_id` is `404`. The insert is idempotent on
   `(device_id, at)`: `201` when new, `200` on a replay.
-- A position that carries a `request_id` marks that request answered.
+- A position that carries a `request_id` marks that request answered. A
+  `request` position must carry one. An id that names no request of that
+  device is stored and marks nothing.
 - The body may instead be `{ "positions": [ … ] }`, up to 500 of the same
   objects, for a device that was offline and is catching up. Each is judged on
-  its own, and the response lists the count stored and the count replayed.
+  its own, and the response is `200` with
+  `{ stored, replayed, rejected: [ { index, status, error } ] }`, where
+  `status` is the `400` or `404` that position would have had alone.
 
 **Positions are never pruned by the module.** They are the trail. At one row
 every few minutes per device this is small for years.
@@ -125,6 +132,9 @@ The module decorates the host with `fastify.location`:
   time to `at`, before or after, or null when none is within the window.
 - `latest(deviceId)`: its newest position.
 - `request(reason)`: as above.
+- `requests(ids)`: those requests, each with its `status`: `pending`,
+  `answered`, `timed_out` or `failed`. The status is worked out when read,
+  from `sent_at` and `requestSeconds`.
 - `on('position', listener)`: every stored position, as it is stored.
 
 A module that reads location works without it: when `fastify.location` is
@@ -167,7 +177,7 @@ For the agent and the admin UI:
 - `GET /location/positions?device_id=&since=&until=&limit=`: the trail, newest
   first.
 - `POST /location/requests?wait=<seconds>`: ask now, with reason `agent`.
-  Returns the requests, and with `wait` (at most 30) holds the response until
+  Returns the requests, and with `wait` (at most 30, and never past `requestSeconds`) holds the response until
   every request is answered or the wait ends, then returns the positions that
   arrived. This is how the agent answers "where is the phone right now".
 - `GET /location/requests?since=&limit=`: recent requests and how each ended.
