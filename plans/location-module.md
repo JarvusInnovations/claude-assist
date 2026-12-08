@@ -127,3 +127,21 @@ trail. The app that reports is a separate repository and has its own plan.
   default gained `withOwnerAsk`, and the with-owner settings test covers it;
   `migration-004.integration.test.ts` now applies 004 alone so later
   migrations do not break it. No with-owner test changed.
+
+### After review
+
+- Both FCM calls time out after 10 s; parallel sends share one token
+  exchange; the key signs once at boot, and a key that cannot sign leaves the
+  module with no requester. `INVALID_ARGUMENT` and `SENDER_ID_MISMATCH` stay
+  recorded errors: the docs give the first causes other than the token, and a
+  wrong key file would cause the second on every device at once.
+- Trackers waits at most 15 s for `location.request()`; past that it decides
+  as if nothing was asked, and logs it.
+- A replayed position that names a request still answers it, and is emitted
+  when it newly does. `fastify.location.position(id)` reads one position.
+- `askFirst` reads the asks' states before the phones' positions, does not ask
+  about a fix whose fix time is more than `withOwnerMinutes` before now, and
+  tests each answering position on its own as well as the nearest in time. A
+  passing answer to a re-announce ask closes the open condition.
+- The owner's devices are read only for an other fix beyond jitter or an open
+  stranger-ping. `LOCATION_REQUEST_SECONDS` is capped at 600.
