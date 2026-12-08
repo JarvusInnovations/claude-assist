@@ -259,6 +259,20 @@
         "typescript": "^5.9.3",
       },
     },
+    "packages/location": {
+      "name": "@jarvus/claude-assist-location",
+      "version": "0.1.0",
+      "dependencies": {
+        "@jarvus/claude-assist-core": "workspace:*",
+        "fastify": "^5.7.1",
+        "fastify-plugin": "^5.1.0",
+        "postgres": "^3.4.8",
+      },
+      "devDependencies": {
+        "@types/node": "^25.0.10",
+        "typescript": "^5.9.3",
+      },
+    },
     "packages/notify": {
       "name": "@jarvus/claude-assist-notify",
       "version": "0.1.0",
@@ -542,6 +556,8 @@
     "@jarvus/claude-assist-kitchen": ["@jarvus/claude-assist-kitchen@workspace:packages/kitchen"],
 
     "@jarvus/claude-assist-ledger": ["@jarvus/claude-assist-ledger@workspace:packages/ledger"],
+
+    "@jarvus/claude-assist-location": ["@jarvus/claude-assist-location@workspace:packages/location"],
 
     "@jarvus/claude-assist-notify": ["@jarvus/claude-assist-notify@workspace:packages/notify"],
 
@@ -1405,6 +1421,8 @@
 
     "@jarvus/claude-assist-ledger/@types/node": ["@types/node@25.0.10", "", { "dependencies": { "undici-types": "~7.16.0" } }, "sha512-zWW5KPngR/yvakJgGOmZ5vTBemDoSqF3AcV/LrO5u5wTWyEAVVh+IT39G4gtyAkh3CtTZs8aX/yRM82OfzHJRg=="],
 
+    "@jarvus/claude-assist-location/@types/node": ["@types/node@25.0.10", "", { "dependencies": { "undici-types": "~7.16.0" } }, "sha512-zWW5KPngR/yvakJgGOmZ5vTBemDoSqF3AcV/LrO5u5wTWyEAVVh+IT39G4gtyAkh3CtTZs8aX/yRM82OfzHJRg=="],
+
     "@jarvus/claude-assist-notify/@types/node": ["@types/node@25.0.10", "", { "dependencies": { "undici-types": "~7.16.0" } }, "sha512-zWW5KPngR/yvakJgGOmZ5vTBemDoSqF3AcV/LrO5u5wTWyEAVVh+IT39G4gtyAkh3CtTZs8aX/yRM82OfzHJRg=="],
 
     "@jarvus/claude-assist-pages/@types/node": ["@types/node@25.0.10", "", { "dependencies": { "undici-types": "~7.16.0" } }, "sha512-zWW5KPngR/yvakJgGOmZ5vTBemDoSqF3AcV/LrO5u5wTWyEAVVh+IT39G4gtyAkh3CtTZs8aX/yRM82OfzHJRg=="],
@@ -1528,6 +1546,8 @@
     "@jarvus/claude-assist-kitchen/@types/node/undici-types": ["undici-types@7.16.0", "", {}, "sha512-Zz+aZWSj8LE6zoxD+xrjh4VfkIG8Ya6LvYkZqtUQGJPZjYl53ypCaUwWqo7eI0x66KBGeRo+mlBEkMSeSZ38Nw=="],
 
     "@jarvus/claude-assist-ledger/@types/node/undici-types": ["undici-types@7.16.0", "", {}, "sha512-Zz+aZWSj8LE6zoxD+xrjh4VfkIG8Ya6LvYkZqtUQGJPZjYl53ypCaUwWqo7eI0x66KBGeRo+mlBEkMSeSZ38Nw=="],
+
+    "@jarvus/claude-assist-location/@types/node/undici-types": ["undici-types@7.16.0", "", {}, "sha512-Zz+aZWSj8LE6zoxD+xrjh4VfkIG8Ya6LvYkZqtUQGJPZjYl53ypCaUwWqo7eI0x66KBGeRo+mlBEkMSeSZ38Nw=="],
 
     "@jarvus/claude-assist-notify/@types/node/undici-types": ["undici-types@7.16.0", "", {}, "sha512-Zz+aZWSj8LE6zoxD+xrjh4VfkIG8Ya6LvYkZqtUQGJPZjYl53ypCaUwWqo7eI0x66KBGeRo+mlBEkMSeSZ38Nw=="],
 
