@@ -155,7 +155,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);

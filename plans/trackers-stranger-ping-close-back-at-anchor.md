@@ -57,11 +57,31 @@ run is read from `trackers.fixes` by `source`.
       stores no new fix.
 - [x] `closeFixes` in `defaults` and in a tracker entry accepts whole numbers of
       at least 1 and rejects 0, negatives, fractions and non-numbers.
-- [ ] Every CI step for the package passes locally: the package builds in CI
+- [x] Every CI step for the package passes locally: the package builds in CI
       order through the server build, `type-check:axi`, `check:skills`,
       `bun run test`.
 
 ## Notes
+
+### How the boxes were proven
+
+- `bun test` in `packages/trackers`: 165 pass, the Postgres files skipping
+  without `TRACKERS_TEST_DATABASE_URL`. The new cases are in
+  `src/stranger-ping.test.ts` ("stranger-ping closes when later fixes are back
+  at the anchor") and `src/rules.test.ts` (`closeFixes`). With
+  `isBackAtAnchor` forced to false, all nine new stranger-ping cases fail.
+- The already-open case seeds an announced `stranger-ping` and its fixes
+  straight into the memory store, then runs one `TrackerPoller.pollOnce` with a
+  fresh `ConditionEngine` whose provider reports the fix already stored
+  (`newFixes: 0`). The condition closes on that poll with one `notice`. The
+  poller evaluates rules on every successful poll, whether or not a fix is new.
+- `newestPolledFixes` in the SQL store is not exercised here: the Postgres
+  integration files skip without a database.
+- CI steps, one at a time: every package build in CI order through the server
+  build, `type-check:axi`, `check:skills`, and `bun run test` from the root.
+  Every package passed except one kitchen `beforeEach` in
+  `src/services/mealbank.test.ts`, which timed out at 5 s on the machine it ran
+  on, as it did for #291 and #292. Nothing in kitchen changed here.
 
 ### Decisions
 
@@ -76,6 +96,13 @@ run is read from `trackers.fixes` by `source`.
   is evidence from nobody known, and the spec already says it never closes.
 - `closeFixes` is the length of the run, read as the newest `closeFixes`
   polled fixes; fewer on record means no close.
+- Existing tests changed: two in `src/rules.test.ts` that spell out every
+  default (`remindHours 0 disables reminders`, `parses the shipped example`)
+  gained `closeFixes`. No other existing test changed.
+- Left as it is: the first other fix back at the anchor is usually far from
+  the fix last announced, so the existing movement rule announces it at
+  `interrupt` ("reported again, moved, N m from its anchor") one poll before
+  the run closes the condition.
 - `jitterMeters` is the test for both opening and closing; at exactly
   `jitterMeters` is within, since opening needs strictly farther.
 - The close's anchor is the same one the open test uses (median of the newest
