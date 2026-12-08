@@ -29,7 +29,14 @@
  *     position plausibly next to that fix keeps it quiet, and closes one that
  *     is open. When none is, but a phone was live just before the fix, opening
  *     and re-announcing wait up to `withOwnerHoldMinutes` for a fresher phone
- *     position.
+ *     position. The owner's phones are the provider's reporting devices plus,
+ *     when the location module is present, every device registered there.
+ *   - Asking first: when the test fails on a fix that would open or
+ *     re-announce, the module asks the location module's devices for a fresh
+ *     position, once per fix (trackers.location_asks), and holds while a
+ *     request is pending. An answer that passes the test keeps it quiet; an
+ *     answer that does not opens at once, with no vendor hold; no answer at
+ *     all leaves the hold as it was, on the vendor's reporting devices.
  *   - `missing: true` on an entry marks a thing known to be gone. Its only
  *     alert is one interrupt per new fix. No stale, left-zone or stranger-ping
  *     is evaluated for it (any open one closes silently), and it never reminds.
@@ -40,7 +47,7 @@
  */
 
 import type { FastifyBaseLogger } from 'fastify';
-import type { NotifyInput } from '@jarvus/claude-assist-core';
+import type { LocationDevice, LocationRequest, LocationService, NotifyInput } from '@jarvus/claude-assist-core';
 import type { TrackerStore } from './store.js';
 import type { AlertPriority, ConditionRow, FixRow, RuleName, Rules, TrackerRow } from './types.js';
 import {
@@ -56,7 +63,15 @@ import {
 } from './rules.js';
 import { classifyReporter, ownIdsFor, ownReporterIndex, type OwnReporters } from './reporters.js';
 import { isWeakTrailingOwnFix, weakFixSettings, type WeakFixSettings } from './weak-fix.js';
-import { ownerPhones, withOwnerSettings, withOwnerVerdict, type WithOwnerSettings, type WithOwnerVerdict } from './with-owner.js';
+import {
+  ownerPhones,
+  withOwnerSettings,
+  withOwnerVerdict,
+  type OwnerPhone,
+  type PhonePosition,
+  type WithOwnerSettings,
+  type WithOwnerVerdict,
+} from './with-owner.js';
 
 /** Delivers one alert. Throws when delivery failed, so the announce is retried. */
 export interface AlertSink {
@@ -206,18 +221,70 @@ interface Context {
   withOwner?: WithOwnerClose;
 }
 
+/** The reason the module gives the location module when it asks. */
+export const LOCATION_ASK_REASON = 'trackers:stranger-ping';
+
+/** The id a location device goes by among the owner's phones. */
+export const locationPhoneId = (deviceId: string) => `location:${deviceId}`;
+
+export interface ConditionEngineOptions {
+  /** The location module, when present: its devices are owner phones, and can be asked. */
+  location?: LocationService | null;
+  /** Told when requests were made for a fix of `trackerId`, so the caller can evaluate again when they end. */
+  onAsked?: (trackerId: string, requests: LocationRequest[]) => void;
+}
+
+/** The owner's phones and their positions around one fix, split by where they come from. */
+interface OwnerEvidence {
+  vendorPhones: OwnerPhone[];
+  vendorFixes: PhonePosition[];
+  devices: LocationDevice[];
+  devicePhones: OwnerPhone[];
+  deviceFixes: PhonePosition[];
+}
+
 export class ConditionEngine {
+  private readonly location: LocationService | null;
+  private readonly onAsked: ConditionEngineOptions['onAsked'];
+  /** Evaluations run one at a time: a poll and an answering position never interleave. */
+  private chain: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly store: TrackerStore,
     private readonly sink: AlertSink | null,
-    private readonly log: FastifyBaseLogger
-  ) {}
+    private readonly log: FastifyBaseLogger,
+    options: ConditionEngineOptions = {}
+  ) {
+    this.location = options.location ?? null;
+    this.onAsked = options.onAsked;
+  }
 
-  async evaluate(trackers: TrackerRow[], rules: Rules, now: Date): Promise<EvaluationSummary> {
+  /**
+   * Evaluate the rules for `trackers` (every one, or only those in `only`).
+   * The whole list is still read for the owner's phones.
+   */
+  evaluate(
+    trackers: TrackerRow[],
+    rules: Rules,
+    now: Date,
+    only?: ReadonlySet<string>
+  ): Promise<EvaluationSummary> {
+    const run = this.chain.then(() => this.evaluateNow(trackers, rules, now, only));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  private async evaluateNow(
+    trackers: TrackerRow[],
+    rules: Rules,
+    now: Date,
+    only?: ReadonlySet<string>
+  ): Promise<EvaluationSummary> {
     const summary: EvaluationSummary = { opened: 0, closed: 0, reminded: 0, notified: 0 };
     const own = ownReporterIndex(await this.store.listOwnReporters());
 
     for (const tracker of trackers) {
+      if (only && !only.has(tracker.id)) continue;
       const entry = matchRule(tracker, rules);
       const missing = entry?.missing === true;
       const base = { now, rules, zoneName: null };
@@ -333,21 +400,32 @@ export class ConditionEngine {
 
     const anchor = anchorPoint ? anchorInfo(anchorPoint, newest) : null;
     const pingCtx: Context = { ...ctx, anchor };
-    const verdict = () => this.withOwnerVerdict(newest, phones, withOwner, ctx.now);
+    const evidence = withOwner.withOwner ? await this.ownerEvidence(newest, phones, withOwner) : null;
+    const plain = (): WithOwnerVerdict =>
+      evidence
+        ? withOwnerVerdict(
+            newest,
+            [...evidence.vendorPhones, ...evidence.devicePhones],
+            [...evidence.vendorFixes, ...evidence.deviceFixes],
+            withOwner,
+            ctx.now
+          )
+        : { kind: 'no' };
 
     if (!open) {
       const beyond = anchor !== null && anchor.distanceMeters > jitterMeters;
       if (!beyond) return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
       // With the owner, or waiting for a fresher phone position: not yet.
-      const v = await verdict();
+      const v = await this.askFirst(tracker, newest, evidence, withOwner, plain(), ctx.now);
       return this.apply(tracker, 'stranger-ping', v.kind === 'no' ? 'open' : 'keep', pingCtx, summary);
     }
 
     // Open, and the newest (other) fix is next to one of the owner's phones:
     // close. Checked on every evaluation, so one opened before this test
     // existed closes on the next poll.
-    const v = await verdict();
-    if (v.kind === 'with') {
+    const v0 = plain();
+    if (v0.kind === 'with') {
+      const v = v0;
       const close: WithOwnerClose = {
         distanceMeters: v.distanceMeters,
         dtSeconds: v.dtSeconds,
@@ -362,8 +440,9 @@ export class ConditionEngine {
       const lastId = open.announced_fix_id ?? open.opened_fix_id;
       const last: FixRow | null = lastId ? await this.store.getFix(lastId) : null;
       if (last && haversineMeters(newest, last) > jitterMeters) {
-        // Held for a fresher phone position: not yet.
-        if (v.kind === 'hold') return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+        // Held for a fresher phone position, or for an answer: not yet.
+        const v = await this.askFirst(tracker, newest, evidence, withOwner, v0, ctx.now);
+        if (v.kind !== 'no') return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
         if (await this.deliver(message('move', 'stranger-ping', tracker, open, pingCtx), tracker, 'stranger-ping')) {
           await this.store.markAnnounced(open.id, ctx.now, newest.id);
           summary.notified++;
@@ -374,22 +453,87 @@ export class ConditionEngine {
     return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
   }
 
-  /** The with-owner verdict for an other fix, from the phones' stored positions around it. */
-  private async withOwnerVerdict(
-    fix: FixRow,
-    phones: TrackerRow[],
-    settings: WithOwnerSettings,
-    now: Date
-  ): Promise<WithOwnerVerdict> {
-    if (!settings.withOwner || phones.length === 0) return { kind: 'no' };
+  /**
+   * The owner's phones around an other fix: the provider's reporting devices
+   * with their stored fixes within `withOwnerMinutes`, and the location
+   * module's registered devices with each one's position nearest in time to
+   * the fix within that window. A location position's time is its `at`.
+   */
+  private async ownerEvidence(fix: FixRow, phones: TrackerRow[], settings: WithOwnerSettings): Promise<OwnerEvidence> {
     const windowMs = settings.withOwnerMinutes * 60_000;
     const t = fix.fix_at.getTime();
-    const phoneFixes = await this.store.fixesOfTrackersBetween(
-      phones.map((p) => p.id),
-      new Date(t - windowMs),
-      new Date(t + windowMs)
-    );
-    return withOwnerVerdict(fix, phones, phoneFixes, settings, now);
+    const vendorFixes =
+      phones.length === 0
+        ? []
+        : await this.store.fixesOfTrackersBetween(
+            phones.map((p) => p.id),
+            new Date(t - windowMs),
+            new Date(t + windowMs)
+          );
+    const evidence: OwnerEvidence = { vendorPhones: phones, vendorFixes, devices: [], devicePhones: [], deviceFixes: [] };
+    if (!this.location) return evidence;
+    try {
+      evidence.devices = await this.location.devices();
+      for (const d of evidence.devices) {
+        const id = locationPhoneId(d.device_id);
+        evidence.devicePhones.push({ id, last_fix_at: d.latest?.at ?? null });
+        const p = await this.location.nearest(d.device_id, fix.fix_at, settings.withOwnerMinutes * 60);
+        if (p) evidence.deviceFixes.push({ tracker_id: id, fix_at: p.at, latitude: p.latitude, longitude: p.longitude });
+      }
+    } catch (err) {
+      this.log.warn({ err }, 'Trackers: could not read the location module; its devices are left out of this test');
+      return { ...evidence, devices: [], devicePhones: [], deviceFixes: [] };
+    }
+    return evidence;
+  }
+
+  /**
+   * Asking first (specs/modules/trackers.md, "Asking first"). `plain` is the
+   * with-owner verdict from what is stored. When it is not `with`, the fix
+   * would alarm: ask the location module's devices once per fix, hold while a
+   * request is pending, and when every request has ended: an answer that
+   * passes was already seen by `plain`; an answer that does not opens now with
+   * no vendor hold; no answer leaves the hold on the vendor's reporting
+   * devices as it was.
+   */
+  private async askFirst(
+    tracker: TrackerRow,
+    fix: FixRow,
+    evidence: OwnerEvidence | null,
+    settings: WithOwnerSettings,
+    plain: WithOwnerVerdict,
+    now: Date
+  ): Promise<WithOwnerVerdict> {
+    if (plain.kind === 'with' || !evidence || !settings.withOwnerAsk || !this.location) return plain;
+
+    let states: LocationRequest[];
+    try {
+      const asks = await this.store.locationAsks(fix.id);
+      if (asks.length > 0) {
+        states = await this.location.requests(asks.map((a) => a.request_id));
+      } else {
+        const askable = evidence.devices.filter((d) => d.can_ask);
+        if (askable.length === 0) return plain;
+        if (askable.every((d) => d.latest !== null && d.latest.at.getTime() >= fix.fix_at.getTime())) return plain;
+        states = await this.location.request(LOCATION_ASK_REASON);
+        if (states.length === 0) return plain;
+        await this.store.recordLocationAsks(
+          fix.id,
+          states.map((r) => r.id),
+          now
+        );
+        this.log.info({ tracker: tracker.id, fix: fix.id, requests: states.length }, 'Trackers: asked the owner’s devices before alarming');
+        this.onAsked?.(tracker.id, states);
+      }
+    } catch (err) {
+      this.log.warn({ err, tracker: tracker.id }, 'Trackers: could not ask the location module; deciding without it');
+      return plain;
+    }
+
+    if (states.some((r) => r.status === 'pending')) return { kind: 'hold' };
+    if (states.some((r) => r.status === 'answered')) return { kind: 'no' };
+    // No answer: the hold as it was without asking, on the vendor's reporting devices.
+    return withOwnerVerdict(fix, evidence.vendorPhones, evidence.vendorFixes, settings, now);
   }
 
   /** The stranger-ping anchor: the median of the newest own fixes, else the oldest polled fix. */

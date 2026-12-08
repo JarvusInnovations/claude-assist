@@ -25,9 +25,11 @@ export interface WithOwnerSettings {
   withOwnerSpeed: number;
   /** How long an open waits for a fresher phone position; 0 turns the hold off. */
   withOwnerHoldMinutes: number;
+  /** Ask the location module's devices for a fresh position before alarming. */
+  withOwnerAsk: boolean;
 }
 
-/** The five settings for a tracker: its entry's values, else the defaults. */
+/** The six settings for a tracker: its entry's values, else the defaults. */
 export function withOwnerSettings(entry: TrackerRuleEntry | null, defaults: RulesDefaults): WithOwnerSettings {
   return {
     withOwner: entry?.withOwner ?? defaults.withOwner,
@@ -35,6 +37,7 @@ export function withOwnerSettings(entry: TrackerRuleEntry | null, defaults: Rule
     withOwnerMinutes: entry?.withOwnerMinutes ?? defaults.withOwnerMinutes,
     withOwnerSpeed: entry?.withOwnerSpeed ?? defaults.withOwnerSpeed,
     withOwnerHoldMinutes: entry?.withOwnerHoldMinutes ?? defaults.withOwnerHoldMinutes,
+    withOwnerAsk: entry?.withOwnerAsk ?? defaults.withOwnerAsk,
   };
 }
 
@@ -42,6 +45,12 @@ export function withOwnerSettings(entry: TrackerRuleEntry | null, defaults: Rule
 export function ownerPhones(tracker: TrackerRow, all: readonly TrackerRow[]): TrackerRow[] {
   return all.filter((t) => t.is_reporter && t.provider === tracker.provider && t.id !== tracker.id);
 }
+
+/** One of the owner's phones: a reporting device, or a device registered with the location module. */
+export type OwnerPhone = Pick<TrackerRow, 'id' | 'last_fix_at'>;
+
+/** A phone's position: `tracker_id` is the phone's id, `fix_at` the time of the phone's own location. */
+export type PhonePosition = Pick<FixRow, 'tracker_id' | 'fix_at' | 'latitude' | 'longitude'>;
 
 export type WithOwnerVerdict =
   /** A phone position passes the test: the tracker is with the owner. */
@@ -68,13 +77,15 @@ const MINUTE_MS = 60_000;
  * own location; `observed_at` is never used for a phone.
  *
  * `phoneFixes` are the phones' stored fixes within `withOwnerMinutes` of the
- * fix, in any order; fixes of other trackers are ignored.
+ * fix, in any order; fixes of other trackers are ignored. A phone may be one
+ * of the location module's devices: its positions come in the same shape,
+ * keyed by the phone's id (see conditions.ts).
  */
 export function withOwnerVerdict(
   fix: Pick<FixRow, 'fix_at' | 'latitude' | 'longitude' | 'observed_at'>,
-  phones: readonly Pick<TrackerRow, 'id' | 'last_fix_at'>[],
-  phoneFixes: readonly FixRow[],
-  settings: WithOwnerSettings,
+  phones: readonly OwnerPhone[],
+  phoneFixes: readonly PhonePosition[],
+  settings: Omit<WithOwnerSettings, 'withOwnerAsk'>,
   now: Date
 ): WithOwnerVerdict {
   if (!settings.withOwner) return { kind: 'no' };

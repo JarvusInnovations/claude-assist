@@ -136,6 +136,13 @@ export type RuleName = 'stale' | 'left-zone' | 'stranger-ping' | 'missing';
 /** Same tiers as the notify dispatcher. */
 export type AlertPriority = 'interrupt' | 'notice';
 
+/** One location request made before alarming on a fix (trackers.location_asks). */
+export interface LocationAskRow {
+  fix_id: string;
+  request_id: string;
+  asked_at: Date;
+}
+
 export interface ConditionRow {
   id: string;
   tracker_id: string;
@@ -196,6 +203,8 @@ export interface TrackerRuleEntry {
   withOwnerSpeed?: number;
   /** With-owner: how long an open may wait for a fresher phone position; 0 turns the hold off. */
   withOwnerHoldMinutes?: number;
+  /** With-owner: false never asks the location module's devices for a fresh position; they stay in the test. */
+  withOwnerAsk?: boolean;
 }
 
 export interface RulesDefaults {
@@ -216,6 +225,7 @@ export interface RulesDefaults {
   withOwnerMinutes: number;
   withOwnerSpeed: number;
   withOwnerHoldMinutes: number;
+  withOwnerAsk: boolean;
 }
 
 export interface Rules {
@@ -242,4 +252,5 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   withOwnerMinutes: 15,
   withOwnerSpeed: 5,
   withOwnerHoldMinutes: 5,
+  withOwnerAsk: true,
 };

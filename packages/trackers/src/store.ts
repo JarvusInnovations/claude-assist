@@ -12,6 +12,7 @@ import type {
   AlertPriority,
   ConditionRow,
   FixRow,
+  LocationAskRow,
   OwnReporterRow,
   ProviderFix,
   RuleName,
@@ -104,6 +105,13 @@ export interface TrackerStore extends ClientIdStore {
   learnOwnReporter(provider: string, reporterId: string, trackerId: string, at: Date): Promise<boolean>;
   listOwnReporters(): Promise<OwnReporterRow[]>;
 
+  /** The location requests made before alarming on this fix, oldest first. */
+  locationAsks(fixId: string): Promise<LocationAskRow[]>;
+  /** Keep the requests made for a fix. Idempotent on (fix, request). */
+  recordLocationAsks(fixId: string, requestIds: string[], at: Date): Promise<void>;
+  /** The fixes a location request was made for. */
+  fixIdsForLocationRequest(requestId: string): Promise<string[]>;
+
   getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null>;
   openCondition(input: {
     trackerId: string;
@@ -137,6 +145,8 @@ function parseDetails(value: unknown): Record<string, unknown> {
 function toFixRow(row: FixRow): FixRow {
   return { ...row, details: parseDetails(row.details) };
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** History rows per INSERT. */
 const HISTORY_CHUNK = 1000;
@@ -384,6 +394,30 @@ export class PgTrackerStore implements TrackerStore {
       SELECT provider, reporter_id, tracker_id, first_seen_at
       FROM trackers.own_reporters ORDER BY provider, reporter_id
     `;
+  }
+
+  async locationAsks(fixId: string): Promise<LocationAskRow[]> {
+    return this.sql<LocationAskRow[]>`
+      SELECT fix_id, request_id, asked_at FROM trackers.location_asks
+      WHERE fix_id = ${fixId} ORDER BY asked_at, request_id
+    `;
+  }
+
+  async recordLocationAsks(fixId: string, requestIds: string[], at: Date): Promise<void> {
+    if (requestIds.length === 0) return;
+    await this.sql`
+      INSERT INTO trackers.location_asks (fix_id, request_id, asked_at)
+      SELECT ${fixId}, r, ${at} FROM unnest(${requestIds}::uuid[]) AS r
+      ON CONFLICT (fix_id, request_id) DO NOTHING
+    `;
+  }
+
+  async fixIdsForLocationRequest(requestId: string): Promise<string[]> {
+    if (!UUID_RE.test(requestId)) return [];
+    const rows = await this.sql<{ fix_id: string }[]>`
+      SELECT fix_id FROM trackers.location_asks WHERE request_id = ${requestId}
+    `;
+    return rows.map((r) => r.fix_id);
   }
 
   async getOpenCondition(trackerId: string, rule: RuleName): Promise<ConditionRow | null> {
