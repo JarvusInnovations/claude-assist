@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-stranger-ping-close-back-at-anchor]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 294
 ---
 
 # Plan: No stranger-ping while the tracker is next to an owner phone
