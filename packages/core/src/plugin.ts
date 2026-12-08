@@ -8,6 +8,7 @@ import type { Ledger } from './ledger.js';
 import type { ModelInvoker, ModelTier } from './invoker.js';
 import type { ApprovalService } from './approvals.js';
 import type { PagePublisher } from './page-publisher.js';
+import type { LocationService } from './location.js';
 
 /**
  * Extended Fastify instance with claude-assist decorators
@@ -60,6 +61,13 @@ declare module 'fastify' {
      * rather than failing when it is absent.
      */
     pages?: PagePublisher;
+    /**
+     * The owner's own devices and their positions. Present only when the
+     * location module is loaded; a reader guards with `fastify.location?.…`
+     * and behaves as if no device had registered when it is absent. See
+     * `specs/modules/location.md`.
+     */
+    location?: LocationService;
   }
 }
 
@@ -102,6 +110,25 @@ export interface PluginOptions {
   financeConfig?: FinancePluginConfig;
   /** Configuration for the trackers plugin */
   trackersConfig?: TrackersPluginConfig;
+  /** Configuration for the location plugin */
+  locationConfig?: LocationPluginConfig;
+}
+
+/**
+ * Configuration for the location plugin (the owner's devices report their own
+ * positions and can be asked for a fresh one). See `specs/modules/location.md`.
+ */
+export interface LocationPluginConfig {
+  /**
+   * Path to the service account key file the `fcm` requester signs with
+   * (LOCATION_FCM_SERVICE_ACCOUNT_FILE). Unset: no requester, nothing is asked.
+   */
+  fcmServiceAccountFile?: string;
+  /**
+   * How long a request stays pending, and the push message's time to live
+   * (LOCATION_REQUEST_SECONDS, default 60).
+   */
+  requestSeconds?: number;
 }
 
 /**
@@ -1139,6 +1166,7 @@ export function createPlugin(
       approvalsConfig: opts.approvalsConfig,
       financeConfig: opts.financeConfig,
       trackersConfig: opts.trackersConfig,
+      locationConfig: opts.locationConfig,
     };
 
     fastify.log.info(`Loading plugin: ${name}`);
