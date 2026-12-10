@@ -2773,6 +2773,52 @@ describe('reconcile (§ Reconcile — corrections are observations, not events)'
     expect(back!.eat_by).toBe('2026-07-25'); // opened 7/18 + fridge_short 7
   });
 
+  it('annotates a terminal item with a notes-only recount — nothing but the audit line moves', async () => {
+    const store = new MemoryInventoryStore();
+    const pipeline = new InventoryPipeline(store, null, null, log);
+    const { item } = await pipeline.createItem({ raw_label: 'Yogurt tub', shelf_life_class: 'fridge_short', acquired_at: '2026-07-17' });
+    await pipeline.applyEvent(item.ulid, 'opened', { at: '2026-07-18', fraction: 0.2 });
+    const finished = await pipeline.applyEvent(item.ulid, 'finished', { at: '2026-07-20' });
+    expect(finished!.state).toBe('finished');
+
+    const noted = await pipeline.reconcileItem(item.ulid, { notes: 'tub was actually empty at the last pour' });
+    expect(noted!.state).toBe('finished');
+    expect(noted!.closed_at).toBe(finished!.closed_at); // not resurrected
+    expect(noted!.opened_at).toBe(finished!.opened_at);
+    expect(noted!.on_hand_fraction).toBe(finished!.on_hand_fraction);
+    expect(noted!.eat_by).toBe(finished!.eat_by);
+    expect(noted!.needs_info).toBe(finished!.needs_info);
+    expect(noted!.notes).toContain(finished!.notes ?? '');
+    expect(noted!.notes).toMatch(/reconciled \d{4}-\d{2}-\d{2}: no-op — tub was actually empty at the last pour$/);
+  });
+
+  it('a notes-only recount works on every terminal state, but anything beyond notes still needs an explicit state', async () => {
+    const store = new MemoryInventoryStore();
+    const pipeline = new InventoryPipeline(store, null, null, log);
+    const { item: tossed } = await pipeline.createItem({ raw_label: 'Spinach', shelf_life_class: 'produce', acquired_at: '2026-07-17' });
+    await pipeline.applyEvent(tossed.ulid, 'tossed', { at: '2026-07-21' });
+    const { item: dismissed } = await pipeline.createItem({ raw_label: 'Paper towels', acquired_at: '2026-07-17' });
+    await pipeline.dismissItem(dismissed.ulid);
+
+    expect((await pipeline.reconcileItem(tossed.ulid, { notes: 'wilted in the crisper' }))!.state).toBe('tossed');
+    expect((await pipeline.reconcileItem(dismissed.ulid, { notes: 'housewares line' }))!.state).toBe('dismissed');
+
+    // Every field that could contradict the terminal state stays guarded —
+    // alone or riding along with a note.
+    for (const input of [
+      { notes: 'x', on_hand_fraction: 0.5 },
+      { notes: 'x', needs_info: true },
+      { notes: 'x', shelf_life_class: 'pantry' as const },
+      { notes: 'x', product_ulid: null },
+      { notes: 'x', opened_at: '2026-07-18' },
+    ]) {
+      await expect(pipeline.reconcileItem(tossed.ulid, input)).rejects.toThrow(ReconcileValidationError);
+    }
+    // An empty note records nothing, so it is still an ineligible correction.
+    await expect(pipeline.reconcileItem(tossed.ulid, { notes: '' })).rejects.toThrow(ReconcileValidationError);
+    await expect(pipeline.reconcileItem(tossed.ulid, { notes: '   ' })).rejects.toThrow(ReconcileValidationError);
+  });
+
   it('remark recount routes to reconcile — fraction corrected, no clock stamped', async () => {
     const store = new MemoryInventoryStore();
     const pipeline = new InventoryPipeline(store, null, null, log);
