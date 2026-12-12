@@ -40,6 +40,8 @@ export interface PublishPageInput {
   worksheet?: unknown;
   /** Batch a response notification into the digest tier instead of a notice. */
   digestOptin?: boolean;
+  /** False = a quiet page: its responses are queued but notify no one. */
+  notifyResponses?: boolean;
 }
 
 export interface PublishedPage {

@@ -776,6 +776,53 @@ describe('worksheet publish + collect', () => {
       expect(notify.sent.at(-1)!.body).toMatch(/NOT recorded/);
     });
 
+    it('still notifies a failed write on a quiet page, but not a successful one', async () => {
+      await fastify.close();
+      const failing = fakeSink({ fail: new Error('journal unreachable') });
+      await boot(failing.sink);
+      await fastify.inject({
+        method: 'POST',
+        url: '/pages',
+        payload: {
+          slug: 'grain-bowl-prep',
+          title: 'Prep',
+          notify_responses: false,
+          worksheet: worksheet({ disposition: 'eaten', label: 'grain bowl' }),
+        },
+      });
+
+      await fastify.inject({
+        method: 'POST',
+        url: '/pages/grain-bowl-prep/responses',
+        payload: submission(),
+      });
+
+      expect(notify.sent).toHaveLength(1);
+      expect(notify.sent[0]).toMatchObject({ priority: 'notice' });
+      expect(notify.sent[0]!.body).toMatch(/NOT recorded/);
+
+      await fastify.close();
+      const working = fakeSink();
+      await boot(working.sink);
+      await fastify.inject({
+        method: 'POST',
+        url: '/pages',
+        payload: {
+          slug: 'grain-bowl-prep',
+          title: 'Prep',
+          notify_responses: false,
+          worksheet: worksheet({ disposition: 'eaten', label: 'grain bowl' }),
+        },
+      });
+      await fastify.inject({
+        method: 'POST',
+        url: '/pages/grain-bowl-prep/responses',
+        payload: submission(),
+      });
+
+      expect(notify.sent).toHaveLength(0);
+    });
+
     it('a retry after a failure, same key, succeeds exactly once', async () => {
       await fastify.close();
       // A sink that fails the first call and behaves normally afterwards.

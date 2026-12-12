@@ -14,6 +14,8 @@ export interface PageRecord {
   title: string;
   currentVersionId: number | null;
   digestOptin: boolean;
+  /** False = a quiet page: responses are queued but notify no one (§ Responses). */
+  notifyResponses: boolean;
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -79,6 +81,8 @@ export interface PublishInput {
   html: string;
   /** Only applied on create, or when explicitly passed on a republish. */
   digestOptin?: boolean;
+  /** Default true; like digestOptin, only applied on create or when passed. */
+  notifyResponses?: boolean;
   /**
    * Set when `html` was RENDERED from a worksheet definition rather than
    * authored (§ The worksheet response pattern). Stored on the version so a

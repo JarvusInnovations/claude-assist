@@ -169,6 +169,20 @@ describe('pages API routes', () => {
       const response = await fastify.inject({ method: 'GET', url: '/pages?archived=nope' });
       expect(response.statusCode).toBe(400);
     });
+
+    it('reports notify_responses on every item, defaulting to true', async () => {
+      await fastify.inject({ method: 'POST', url: '/pages', payload: { slug: 'loud', title: 'Loud', html: '<html/>' } });
+      await fastify.inject({
+        method: 'POST',
+        url: '/pages',
+        payload: { slug: 'quiet', title: 'Quiet', html: '<html/>', notify_responses: false },
+      });
+
+      const json = (await fastify.inject({ method: 'GET', url: '/pages' })).json();
+      const bySlug = Object.fromEntries(json.pages.map((p: { slug: string }) => [p.slug, p]));
+      expect(bySlug.loud.notify_responses).toBe(true);
+      expect(bySlug.quiet.notify_responses).toBe(false);
+    });
   });
 
   describe('POST /pages/:slug/responses', () => {
@@ -210,6 +224,45 @@ describe('pages API routes', () => {
       });
 
       expect(notify.sent[0]!.priority).toBe('digest');
+    });
+
+    describe('quiet pages (notify_responses: false)', () => {
+      const publish = (body: Record<string, unknown>) =>
+        fastify.inject({ method: 'POST', url: '/pages', payload: { slug: 'q', title: 'Q', html: '<html/>', ...body } });
+      const respond = () => fastify.inject({ method: 'POST', url: '/pages/q/responses', payload: { payload: { n: 1 } } });
+
+      it('appends the response and dispatches no notification', async () => {
+        await publish({ notify_responses: false });
+        const response = await respond();
+
+        expect(response.statusCode).toBe(201);
+        expect(notify.sent).toHaveLength(0);
+        const queue = (await fastify.inject({ method: 'GET', url: '/pages/q/responses?unprocessed=true' })).json();
+        expect(queue.responses).toHaveLength(1);
+      });
+
+      it('stays silent even when the page is also digest-opted', async () => {
+        await publish({ notify_responses: false, digest_optin: true });
+        await respond();
+        expect(notify.sent).toHaveLength(0);
+      });
+
+      it('stays quiet across a republish that omits the field, and notifies again once set true', async () => {
+        await publish({ notify_responses: false });
+        await publish({});
+        await respond();
+        expect(notify.sent).toHaveLength(0);
+
+        await publish({ notify_responses: true });
+        await respond();
+        expect(notify.sent).toHaveLength(1);
+        expect(notify.sent[0]!.priority).toBe('notice');
+      });
+
+      it('rejects a non-boolean notify_responses', async () => {
+        const response = await publish({ notify_responses: 'no' });
+        expect(response.statusCode).toBe(400);
+      });
     });
 
     it('404s for an unpublished slug', async () => {

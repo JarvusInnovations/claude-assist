@@ -38,6 +38,7 @@ export class MemoryPagesStore implements PagesStore {
         title: input.title,
         currentVersionId: null,
         digestOptin: input.digestOptin ?? false,
+        notifyResponses: input.notifyResponses ?? true,
         archivedAt: null,
         createdAt: now,
         updatedAt: now,
@@ -69,6 +70,7 @@ export class MemoryPagesStore implements PagesStore {
       title: input.title,
       currentVersionId: version.id,
       digestOptin: input.digestOptin ?? existing.digestOptin,
+      notifyResponses: input.notifyResponses ?? existing.notifyResponses,
       archivedAt: null,
       updatedAt: now,
     };

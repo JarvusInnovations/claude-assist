@@ -81,6 +81,24 @@ describe('PagesStore publish/republish versioning', () => {
     expect(overridden.digestOptin).toBe(false);
   });
 
+  it('defaults notify_responses to true and preserves it across a republish unless overridden', async () => {
+    const store = new MemoryPagesStore();
+    const { page: loud } = await store.publish({ slug: 'loud', title: 'Loud', html: '<html/>' });
+    expect(loud.notifyResponses).toBe(true);
+
+    await store.publish({ slug: 'quiet', title: 'Quiet', html: '<html>1</html>', notifyResponses: false });
+    const { page: kept } = await store.publish({ slug: 'quiet', title: 'Quiet', html: '<html>2</html>' });
+    expect(kept.notifyResponses).toBe(false);
+
+    const { page: restored } = await store.publish({
+      slug: 'quiet',
+      title: 'Quiet',
+      html: '<html>3</html>',
+      notifyResponses: true,
+    });
+    expect(restored.notifyResponses).toBe(true);
+  });
+
   it('getCurrent returns null for an unknown slug', async () => {
     const store = new MemoryPagesStore();
     expect(await store.getCurrent('does-not-exist')).toBeNull();

@@ -43,6 +43,7 @@ export function createPagePublisher(store: PagesStore, baseUrl?: string): PagePu
         html,
         ...(definition !== null ? { worksheet: definition } : {}),
         ...(input.digestOptin !== undefined ? { digestOptin: input.digestOptin } : {}),
+        ...(input.notifyResponses !== undefined ? { notifyResponses: input.notifyResponses } : {}),
       });
       return {
         slug: result.page.slug,
