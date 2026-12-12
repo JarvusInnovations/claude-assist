@@ -17,9 +17,9 @@ contains and why is caller data and never enters this repo.
 Three tables (schema `pages`, migration `001-pages.sql`):
 
 - **`pages.pages`** — one row per `slug` (the stable public identity). Holds
-  `title`, `current_version_id` (points at the live version), `digest_optin`
-  (see § Responses), `archived_at` (nullable — archive is soft), and
-  `created_at` / `updated_at`.
+  `title`, `current_version_id` (points at the live version), the two response-
+  notification settings `digest_optin` and `notify_responses` (see § Responses),
+  `archived_at` (nullable — archive is soft), and `created_at` / `updated_at`.
 - **`pages.versions`** — append-only. One row per publish of a slug, holding the
   full `html`, an optional `worksheet` definition (JSONB, null for an authored-HTML
   publish — see § The worksheet response pattern), and `created_at`. Republishing
@@ -38,15 +38,16 @@ rest of the toolkit's URL-safe ids.
 
 ## Publish + versioning
 
-`publish({ slug, title, html, digestOptin? })`:
+`publish({ slug, title, html, digestOptin?, notifyResponses? })`:
 
 - **New slug** → creates the page row + first version, sets it current, returns
   `created: true`.
 - **Existing slug** → appends a new version, repoints `current_version_id`,
   bumps `updated_at`, and **un-archives** (`archived_at` cleared) — a republish
   is how a caller both updates and revives a page. Returns `created: false`.
-- `digestOptin` applies on create; on republish it is left untouched unless
-  explicitly passed. `title` always reflects the latest publish.
+- `digestOptin` (default `false`) and `notifyResponses` (default `true`) apply on
+  create; on republish each is left untouched unless explicitly passed. `title`
+  always reflects the latest publish.
 
 ## Responses
 
@@ -56,6 +57,17 @@ appended immutably and triggers a **notification** through the shared dispatcher
 (`digest_optin: true`) dispatches at `digest` priority, otherwise at `notice`.
 The notify body is the response `note` when present, else a line derived from
 the `anchor`, else a generic "new response received."
+
+A page published with **`notify_responses: false`** is a *quiet* page: its
+responses dispatch **no notification at all**, at any tier. Everything else about
+the response is unchanged — the row is appended, counts toward
+`response_count` / `unprocessed_count`, and is read and marked processed exactly
+as on any other page. Quiet is for pages whose response channel carries
+machine-posted data rather than a human's submission — a live dashboard fed by a
+sync job, say, which may post every few minutes and would otherwise page its
+owner each time. `digest_optin` has no effect on a quiet page. The one exception
+is the cook-mode failure notice (§ Order of writes): a write that did not happen
+still notifies at `notice` priority, quiet or not.
 
 The **only** mutation allowed on a response row is marking it processed
 (`markProcessed(slug, id, processedBy)` → sets `processed_by` / `processed_at`;
@@ -468,8 +480,9 @@ Each failure point has a stated outcome:
 Step 2's outcome is the important one: **a cook-mode failure degrades exactly to
 the pre-cook-mode path.** The numbers are in the queue, the row is unprocessed —
 which is the module's existing "needs attention" signal — and the notify fires at
-`notice` priority (never batched to `digest`, even for a digest-opted page: a
-write that did not happen is the one case a human must see). An agent can log it
+`notice` priority (never batched to `digest` and never silenced, even for a
+digest-opted or quiet page: a write that did not happen is the one case a human
+must see). An agent can log it
 from the recorded payload, or the submitter can simply retry.
 
 Step 3 costs a duplicate *review*, never a duplicate write: the row looks
@@ -478,7 +491,7 @@ unhandled, an agent looks, and finds the key already logged.
 ## API surface (under `/api`)
 
 - `POST /api/pages` — publish (`201` on create, `200` on republish). Body
-  `{ slug, title, html | worksheet, digest_optin? }` — **exactly one** of `html`
+  `{ slug, title, html | worksheet, digest_optin?, notify_responses? }` — **exactly one** of `html`
   and `worksheet` (`400` for both or neither); a `worksheet` is validated
   (`400` naming the path on failure), rendered, and retained on the version.
   Returns `{ slug, title, url, version, created, worksheet, cook_mode }` where
@@ -523,6 +536,7 @@ Each item carries:
 | `title` | string | current title |
 | `url` | string | absolute public page URL |
 | `digest_optin` | boolean | response notifications batch at digest tier |
+| `notify_responses` | boolean | `false` = quiet page: responses notify no one (§ Responses) |
 | `archived_at` | string \| null | soft-archive timestamp (null = active) |
 | `version_count` | integer | retained versions (publish count) |
 | `response_count` | integer | total responses ever posted |
@@ -555,7 +569,9 @@ activity on top**, `updated_at DESC`), each showing:
   `url` (opens in a new tab) — the tab is a launcher into the real pages, not a
   re-render of their HTML.
 - **Status** — an `active` / `archived` badge (archived rows visually
-  de-emphasized), plus a `digest` badge when `digest_optin` is set.
+  de-emphasized), plus a `digest` badge when `digest_optin` is set and a
+  `quiet` badge when `notify_responses` is false (a quiet page takes the `quiet`
+  badge instead of `digest`, since digest batching has no effect on it).
 - **Responses** — `unprocessed_count` / `response_count`; a page with
   `unprocessed_count > 0` is badged to stand out (the backlog is the whole
   reason to look at this tab), a page with zero responses reads muted.
@@ -590,7 +606,9 @@ lesser instead.
   view**: active pages newest-first with their unprocessed response counts — the
   backlog signal § Principles names as a page's real status.
 - **Command surface** (each a thin veneer over one documented endpoint):
-  - `publish <file> --slug <slug> [--title] [--digest-optin]` — authored HTML.
+  - `publish <file> --slug <slug> [--title] [--digest-optin] [--no-notify]` —
+    authored HTML. `--no-notify` publishes a quiet page (`notify_responses:
+    false`); omitting it on a republish leaves the page's setting as it was.
   - **`publish-worksheet <definition.json> --slug <slug> [--title]`** — the
     worksheet half of `POST /api/pages`, which the CLI previously could not reach
     at all, forcing every caller to hand-assemble the request. Validation errors
@@ -667,5 +685,11 @@ other, and in both directions this module stays ignorant of what the page means.
 - **A failed side effect degrades to the queue, never to silence.** When a
   submission's downstream write fails, the response row still lands and stays
   unprocessed — the module's existing needs-attention signal — and its
-  notification escalates out of the digest tier. Losing the record is the only
-  unacceptable outcome; needing a human is merely the second-best one.
+  notification escalates out of the digest tier — and out of a quiet page's
+  silence. Losing the record is the only unacceptable outcome; needing a human
+  is merely the second-best one.
+- **A notification means a person should look.** The publisher knows whether a
+  page's responses are someone's submission or a stream of data, so the page —
+  not the dispatcher — decides whether a response is worth a notification.
+  Quieting a page silences only the ping; the record, its counts, and the queue
+  are exactly what they would have been.
