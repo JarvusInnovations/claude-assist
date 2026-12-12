@@ -100,8 +100,8 @@ var COMMAND_GROUPS = [
     group: "Publish",
     commands: [
       {
-        usage: "publish <file> --slug <slug> [--title <title>] [--digest-optin]",
-        summary: "publish (or republish) a self-contained HTML file; prints the stable URL. Republishing a slug adds a version at the same URL. --title defaults to the file's <title>, then the slug"
+        usage: "publish <file> --slug <slug> [--title <title>] [--digest-optin] [--no-notify]",
+        summary: "publish (or republish) a self-contained HTML file; prints the stable URL. Republishing a slug adds a version at the same URL. --title defaults to the file's <title>, then the slug. --no-notify publishes a QUIET page: responses are queued as usual but notify no one \u2014 for a page fed by a sync job or script, never for one a human submits. Omitting it on a republish keeps the page's setting"
       },
       {
         usage: "publish-worksheet <definition.json> --slug <slug> [--title <title>] [--digest-optin]",
@@ -234,10 +234,10 @@ function reportPublished(result, extraHelp = []) {
   );
 }
 async function publish(argv) {
-  const { positional, flags } = parseFlags(argv, ["slug", "title"], ["digest-optin"]);
+  const { positional, flags } = parseFlags(argv, ["slug", "title"], ["digest-optin", "no-notify"]);
   const file = positional[0];
   const slug = flags.slug;
-  if (!file || !slug) fail("usage: pages-axi publish <file> --slug <slug> [--title <title>]", 2);
+  if (!file || !slug) fail("usage: pages-axi publish <file> --slug <slug> [--title <title>] [--digest-optin] [--no-notify]", 2);
   const html = await readInput(file);
   if (!html.trim()) fail(`file is empty: ${file}`, 2);
   const title = flags.title ?? extractHtmlTitle(html) ?? titleFromSlug(slug);
@@ -246,7 +246,10 @@ async function publish(argv) {
       slug,
       title,
       html,
-      ...flags["digest-optin"] ? { digest_optin: true } : {}
+      ...flags["digest-optin"] ? { digest_optin: true } : {},
+      // Quiet page: responses are queued but notify no one. Absent on a
+      // republish, the page keeps whatever setting it already had.
+      ...flags["no-notify"] ? { notify_responses: false } : {}
     })
   );
 }

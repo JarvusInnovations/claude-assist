@@ -117,13 +117,25 @@ vocabulary belongs to the module that consumes it. Read the consuming module's s
   numbers is refused with `409` and nothing appended — the page tells the submitter
   to submit again under a fresh key, so there is nothing for an agent to recover.
 
+## Live pages fed by a script — publish them quiet
+
+Every response to an ordinary page sends its owner a notification. That is right when
+a person submitted something, and wrong when a sync job or script uses the page's
+response feed to deliver data, say a dashboard that gets new samples every few
+minutes. **Publish such a page with `--no-notify`.** Its responses are still stored,
+counted, and readable with `responses`; only the notification is skipped. The flag
+persists across republishes, so later publishes don't need it.
+
+Never publish a page a human submits as quiet. A failed cook-mode write still notifies
+on a quiet page, but nothing else does.
+
 ## Commands
 
 <!-- BEGIN GENERATED: command-reference -->
 
 ### Publish
 
-- `scripts/pages-axi publish <file> --slug <slug> [--title <title>] [--digest-optin]` — publish (or republish) a self-contained HTML file; prints the stable URL. Republishing a slug adds a version at the same URL. --title defaults to the file's <title>, then the slug
+- `scripts/pages-axi publish <file> --slug <slug> [--title <title>] [--digest-optin] [--no-notify]` — publish (or republish) a self-contained HTML file; prints the stable URL. Republishing a slug adds a version at the same URL. --title defaults to the file's <title>, then the slug. --no-notify publishes a QUIET page: responses are queued as usual but notify no one — for a page fed by a sync job or script, never for one a human submits. Omitting it on a republish keeps the page's setting
 - `scripts/pages-axi publish-worksheet <definition.json> --slug <slug> [--title <title>] [--digest-optin]` — publish a WORKSHEET — weighable components whose real quantities the human states, with totals computed server-side. Use this for anything that collects measured amounts; a hand-authored HTML form re-implements arithmetic the module already owns. Pass `-` to read the definition from stdin
 - `scripts/pages-axi archive <slug>` — remove a page from the index (all storage retained; republishing revives it)
 

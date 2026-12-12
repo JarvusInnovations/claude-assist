@@ -28,11 +28,13 @@ export const COMMAND_GROUPS: CommandGroup[] = [
     group: "Publish",
     commands: [
       {
-        usage: "publish <file> --slug <slug> [--title <title>] [--digest-optin]",
+        usage: "publish <file> --slug <slug> [--title <title>] [--digest-optin] [--no-notify]",
         summary:
           "publish (or republish) a self-contained HTML file; prints the stable URL. " +
           "Republishing a slug adds a version at the same URL. --title defaults to the " +
-          "file's <title>, then the slug",
+          "file's <title>, then the slug. --no-notify publishes a QUIET page: responses are " +
+          "queued as usual but notify no one — for a page fed by a sync job or script, " +
+          "never for one a human submits. Omitting it on a republish keeps the page's setting",
       },
       {
         usage: "publish-worksheet <definition.json> --slug <slug> [--title <title>] [--digest-optin]",
