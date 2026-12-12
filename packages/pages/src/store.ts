@@ -104,6 +104,7 @@ interface PageRow {
   title: string;
   current_version_id: number | null;
   digest_optin: boolean;
+  notify_responses: boolean;
   archived_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -136,6 +137,7 @@ function rowToPage(row: PageRow): PageRecord {
     title: row.title,
     currentVersionId: row.current_version_id,
     digestOptin: row.digest_optin,
+    notifyResponses: row.notify_responses,
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -198,8 +200,8 @@ export class PgPagesStore implements PagesStore {
 
       if (!existing) {
         const [pageRow] = await tx<PageRow[]>`
-          INSERT INTO pages.pages (slug, title, digest_optin)
-          VALUES (${input.slug}, ${input.title}, ${input.digestOptin ?? false})
+          INSERT INTO pages.pages (slug, title, digest_optin, notify_responses)
+          VALUES (${input.slug}, ${input.title}, ${input.digestOptin ?? false}, ${input.notifyResponses ?? true})
           RETURNING *
         `;
         const [versionRow] = await tx<VersionRow[]>`
@@ -225,6 +227,7 @@ export class PgPagesStore implements PagesStore {
           title = ${input.title},
           current_version_id = ${versionRow!.id},
           digest_optin = ${input.digestOptin ?? existing.digest_optin},
+          notify_responses = ${input.notifyResponses ?? existing.notify_responses},
           archived_at = NULL,
           updated_at = NOW()
         WHERE id = ${existing.id}

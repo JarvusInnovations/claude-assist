@@ -58,6 +58,7 @@ const PUBLISH_BODY_SCHEMA = {
     // on a nested per-component reference table.
     worksheet: { type: 'object' },
     digest_optin: { type: 'boolean' },
+    notify_responses: { type: 'boolean' },
   },
 } as const;
 
@@ -201,9 +202,10 @@ export const registerPagesApiRoutes: FastifyPluginAsync<PagesApiRoutesConfig> = 
       html?: string;
       worksheet?: unknown;
       digest_optin?: boolean;
+      notify_responses?: boolean;
     };
   }>('/pages', { schema: { body: PUBLISH_BODY_SCHEMA } }, async (request, reply) => {
-    const { slug, title, html, worksheet, digest_optin } = request.body;
+    const { slug, title, html, worksheet, digest_optin, notify_responses } = request.body;
 
     if ((html === undefined) === (worksheet === undefined)) {
       reply.status(400);
@@ -230,6 +232,7 @@ export const registerPagesApiRoutes: FastifyPluginAsync<PagesApiRoutesConfig> = 
       title,
       html: renderedHtml,
       digestOptin: digest_optin,
+      notifyResponses: notify_responses,
       worksheet: definition,
     });
 
@@ -270,6 +273,7 @@ export const registerPagesApiRoutes: FastifyPluginAsync<PagesApiRoutesConfig> = 
           title: p.title,
           url: pageUrl(request, p.slug, baseUrl),
           digest_optin: p.digestOptin,
+          notify_responses: p.notifyResponses,
           archived_at: p.archivedAt,
           version_count: p.versionCount,
           response_count: p.responseCount,
@@ -283,7 +287,8 @@ export const registerPagesApiRoutes: FastifyPluginAsync<PagesApiRoutesConfig> = 
   );
 
   // POST /pages/:slug/responses - append-only. Dispatches a notify at notice
-  // priority (or the digest tier when the page opted in).
+  // priority (or the digest tier when the page opted in; nothing on a quiet
+  // page unless a cook-mode write failed).
   //
   // When the slug's CURRENT version was published as a worksheet, a
   // `kind: 'worksheet'` payload is validated against that definition, its
@@ -439,16 +444,20 @@ export const registerPagesApiRoutes: FastifyPluginAsync<PagesApiRoutesConfig> = 
       }
 
       const failed = cookReport !== null && cookReport.status !== 'logged' && cookReport.status !== 'already-logged';
-      await fastify.notify?.notify({
-        // A cook-mode write that did NOT happen is never digest material — it is
-        // the one case where the human has to act.
-        priority: failed ? 'notice' : page.digestOptin ? 'digest' : 'notice',
-        title: page.title,
-        body: failed
-          ? `Worksheet submitted but NOT recorded (${cookReport!.status}): ${cookReport!.error ?? 'unknown error'}`
-          : formatResponseNotifyBody(response.note, response.anchor),
-        url: pageUrl(request, page.slug, baseUrl),
-      });
+      // A quiet page (notify_responses: false) carries data, not a submission:
+      // its responses are queued above but notify no one — except a cook-mode
+      // write that did NOT happen, which is never silenced or batched: it is
+      // the one case where the human has to act.
+      if (page.notifyResponses || failed) {
+        await fastify.notify?.notify({
+          priority: failed ? 'notice' : page.digestOptin ? 'digest' : 'notice',
+          title: page.title,
+          body: failed
+            ? `Worksheet submitted but NOT recorded (${cookReport!.status}): ${cookReport!.error ?? 'unknown error'}`
+            : formatResponseNotifyBody(response.note, response.anchor),
+          url: pageUrl(request, page.slug, baseUrl),
+        });
+      }
 
       // A cook-mode failure is not a success with a footnote: the status code
       // says so, so a green checkmark can never appear over an unwritten log.

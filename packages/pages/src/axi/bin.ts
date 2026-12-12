@@ -125,10 +125,10 @@ function reportPublished(result: any, extraHelp: string[] = []): void {
 }
 
 async function publish(argv: string[]): Promise<void> {
-  const { positional, flags } = parseFlags(argv, ['slug', 'title'], ['digest-optin']);
+  const { positional, flags } = parseFlags(argv, ['slug', 'title'], ['digest-optin', 'no-notify']);
   const file = positional[0];
   const slug = flags.slug as string | undefined;
-  if (!file || !slug) fail('usage: pages-axi publish <file> --slug <slug> [--title <title>]', 2);
+  if (!file || !slug) fail('usage: pages-axi publish <file> --slug <slug> [--title <title>] [--digest-optin] [--no-notify]', 2);
 
   const html = await readInput(file);
   if (!html.trim()) fail(`file is empty: ${file}`, 2);
@@ -141,6 +141,9 @@ async function publish(argv: string[]): Promise<void> {
       title,
       html,
       ...(flags['digest-optin'] ? { digest_optin: true } : {}),
+      // Quiet page: responses are queued but notify no one. Absent on a
+      // republish, the page keeps whatever setting it already had.
+      ...(flags['no-notify'] ? { notify_responses: false } : {}),
     })
   );
 }
