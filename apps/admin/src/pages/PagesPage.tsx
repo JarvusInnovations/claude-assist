@@ -81,7 +81,11 @@ export function PagesPage() {
                           <Badge variant={archived ? "outline" : "secondary"}>
                             {archived ? "archived" : "active"}
                           </Badge>
-                          {p.digest_optin && <Badge variant="outline">digest</Badge>}
+                          {p.notify_responses === false ? (
+                            <Badge variant="outline">quiet</Badge>
+                          ) : (
+                            p.digest_optin && <Badge variant="outline">digest</Badge>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell>

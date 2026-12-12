@@ -638,6 +638,8 @@ export interface PageSummary {
   title: string;
   url: string;
   digest_optin: boolean;
+  /** False = quiet page: responses are queued but notify no one. */
+  notify_responses: boolean;
   archived_at: string | null;
   version_count: number;
   response_count: number;
