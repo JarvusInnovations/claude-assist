@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: []
 specs:
   - specs/modules/pages.md
 issues: []
+pr: 297
 ---
 
 # Plan: quiet pages — a page option that stops responses from notifying
@@ -57,12 +58,12 @@ the field on a worksheet publish, but the CLI does not advertise it).
 
 ## Validation
 
-- [ ] A response to a quiet page is appended (201) and dispatches no notification.
-- [ ] A quiet page that is also digest-opted dispatches nothing.
-- [ ] A cook-mode write failure on a quiet page still notifies at `notice`.
-- [ ] A republish that omits `notify_responses` keeps the page quiet; one that
+- [x] A response to a quiet page is appended (201) and dispatches no notification.
+- [x] A quiet page that is also digest-opted dispatches nothing.
+- [x] A cook-mode write failure on a quiet page still notifies at `notice`.
+- [x] A republish that omits `notify_responses` keeps the page quiet; one that
       passes `true` makes it notify again.
-- [ ] A page published without the field notifies exactly as before (default
+- [x] A page published without the field notifies exactly as before (default
       `true`), and `GET /api/pages` reports `notify_responses` for every page.
 - [ ] `pages-axi publish --no-notify` publishes a quiet page, and
       `bun run check:skills` passes with the rebuilt bundle and SKILL.md.
@@ -80,4 +81,19 @@ the field on a worksheet publish, but the CLI does not advertise it).
 
 ## Notes
 
+- Validated by `packages/pages` tests (174 pass: the API cases above against the
+  in-memory store, the cook-failure carve-out in the worksheet suite, and store
+  republish semantics), plus `packages/kitchen`, `packages/core`, `apps/server`
+  tests, `bun run build`, `type-check:axi`, and `check:skills`.
+- Left unchecked until the deploy: the CLI criterion (built and drift-checked, not
+  yet run against a live server), the admin badge (type-checked, not yet seen
+  rendered), and the deployed-instance criterion. The Postgres store path
+  (migration 005 + `PgPagesStore`) has no automated test here — the module's store
+  tests run against the in-memory store — so its first real exercise is the
+  migration on deploy; the deployed-instance criterion covers it.
+- `bun run build:skills` restamps every bundle's VERSION; only the pages bundle
+  is committed, since `check:skills` ignores the stamp.
+
 ## Follow-ups
+
+- Tracked as: closing the three unchecked criteria after this deploys.
