@@ -545,6 +545,9 @@ Read-only, for the agent and the admin UI.
   fix with its `reported_by`, its `reporter_class` (`own`, `other` or
   `unknown`) and `details`.
 - `GET /trackers/:id/estimate?since=`: where the thing probably is. See below.
+- `GET /trackers/motion`: for every tracker with a fix in the last hour, in one
+  call, whether it is moving and, when it is, its speed, heading and trail.
+  See "Moving, and its trail".
 - `GET /trackers/conditions?open=true`: open and recent conditions.
 
 ## Where it probably is
@@ -596,6 +599,68 @@ not pull on a new one.
   fix is the one the walk started from, which is past any weak trailing own
   fixes newer than it.
 
+## Moving, and its trail
+
+A fix's position is the reporting phone's, so a parked thing heard by phones
+passing on the street throws fixes tens of meters apart, minutes apart. That
+scatter must not read as movement. The module calls a tracker **moving** only
+when its fixes could not all have come from one spot, using the same circles
+the `stranger-ping` test uses: each fix's **bound** (see "The bound", with the
+tracker's `ceilingMeters`) is how far the phone may have been from the tracker.
+
+`GET /trackers/motion` reads, in one query, the fixes of every tracker from the
+last hour (at most 300 per tracker, newest first), and answers per tracker:
+
+1. **The fixes considered** are that hour's fixes, `poll` and `history` alike,
+   less the weak trailing own fixes (see "Whose phone reported it", judged
+   against the own fixes in the same hour, with the tracker's settings; none
+   are dropped when `ignoreWeakOwnFixes` is false). The newest of them is N.
+2. Two fixes E and F, F the newer, are **apart** when all of these hold:
+   - F is at most 15 minutes newer than E;
+   - their distance is more than `bound(E) + bound(F)`: no single spot lies
+     within both circles, so the tracker was in two places;
+   - that distance over the time between them is at most 70 meters per second
+     (about 157 mph). A pair farther apart than that is a phone's stale
+     position, not travel.
+3. The tracker is **moving** when N is at most 15 minutes old, and there is a
+   fix E before N such that N **and at least one other fix between E and N**
+   are each apart from E. Two fixes are required, not one, because a single
+   report from a phone with a stale position can sit anywhere: the estimate
+   skips such a stray, and so does this test. An own fix needs the same
+   corroboration, because an owner's phone also reports from a stale position
+   at times.
+
+   The cost: a tracker starts to read as moving on its second fix away from
+   where it was, and an item that has stopped keeps reading as moving until
+   its fixes from before the stop are more than 15 minutes older than N, so
+   for up to about 15 minutes. A tracker whose fixes are all from one spot,
+   however many phones passed it and however far apart within their bounds,
+   is never moving.
+4. For a moving tracker, over the **speed window**, the fixes considered no
+   more than 15 minutes older than N, with S the oldest of them:
+   - **Speed**: when any own fix in the window that came from the poll carries
+     a `speed` of 0 or more (the owner's phone, travelling with it), the mean
+     of those speeds, and `speed_source: "own-phone"`. Otherwise the distance
+     from S to N over the time between them, and `speed_source: "fixes"`. An
+     other fix's `speed` is never used: it is a stranger's phone, which may be
+     passing the thing rather than carrying it. The straight line from S to N
+     is the smoothing: it ignores the zigzag that scatter puts between them,
+     and errs low on a curving route.
+   - **Heading**: the initial bearing from S to N in degrees clockwise from
+     north, 0 to 360.
+   - **Trail**: every fix considered, oldest first.
+5. A tracker that is not moving has a null speed, source and heading, and an
+   empty trail.
+
+The response: `at` (the server's now), `window_minutes` (60), and `trackers`,
+one entry per tracker with a fix in the window, each with `tracker_id`,
+`name`, `moving`, `speed_mps`, `speed_source`, `heading_degrees`,
+`newest_fix_at` (N's time; null when every fix in the hour was dropped as weak
+trailing), and `trail`, each point with its `id`, `fix_at`, `latitude`,
+`longitude` and `reporter_class`. The constants (60 minutes, 15 minutes,
+70 m/s, 300 fixes) are fixed in code; the bound's ceiling and the weak trailing
+settings come from the rules file as everywhere else.
+
 ## The map screen
 
 The admin UI has a **Trackers** screen, because the vendor's apps show one fix
@@ -610,6 +675,28 @@ at a time and the scatter is the information.
 - A time control widens or narrows the window: this episode, 24 hours, 7 days,
   30 days, all. Hovering or tapping a dot gives its time, accuracy and class.
 - An "everything" view puts each watched tracker's estimate on one map.
+- **A moving tracker leaves a trail.** On the single-tracker map (for that
+  tracker) and on the everything map (for each watched tracker), a tracker the
+  motion route calls moving is drawn with:
+  - its trail: a line through the trail's points in time order, one segment
+    per pair of consecutive points;
+  - direction that does not rest on color: a chevron pointing the way of
+    travel at the middle of each segment long enough on screen to hold one, a
+    line that widens toward the newest point, and an arrow at N rotated to the
+    heading;
+  - a pill beside the arrow with the speed in miles per hour, rounded to a
+    whole number ("23 mph"), light text on a dark fill.
+
+  **Each segment ages on its own.** A segment is as old as the older of its two
+  fixes, and its opacity (line and chevron alike) is `1 - age / 60 minutes`,
+  clamped to 0 to 1: the newest segment is the most opaque, each older one is
+  fainter, and one whose older fix is an hour old is gone. A point older than
+  an hour is not drawn. The opacity is worked out from the browser's clock and
+  redrawn on a timer (every 15 seconds), so the trail keeps fading while the
+  page is open, between fetches. The screen refetches the motion route every
+  minute; the moving decision and the speed are the server's as of that fetch.
+  A tracker that is not moving draws no trail, no arrow and no pill. The trail
+  does not move the map's view: the view still fits the fixes and estimates.
 - It reads only the routes above. It works on a phone screen.
 - Street tiles come from a public tile server, named in config with its
   attribution (`TRACKERS_MAP_TILE_URL`, `TRACKERS_MAP_TILE_ATTRIBUTION`), and
