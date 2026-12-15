@@ -6,8 +6,12 @@ import {
   RANGE_METERS_PER_DB,
   UNKNOWN_SPEED_MPS,
   anchorRadiusMeters,
+  MOVE_ERROR_SHARE,
   fixBoundMeters,
+  fixReach,
   lagMeters,
+  lagSeconds,
+  signalBoundMeters,
   signalRangeMeters,
   type BoundFix,
 } from './bound.js';
@@ -104,10 +108,11 @@ describe('lagMeters', () => {
     expect(lagMeters({ accuracy_meters: 8, details: { discovery_timestamp: T.getTime() - 9000, speed: 5 } })).toBe(0);
   });
 
-  it('adds to the bound, under the ceiling: a strong report 18 s after hearing with no speed', () => {
-    // range 40.625 + accuracy 8 + lag 54
+  it('adds to the bound after the ceiling: a strong report 18 s after hearing with no speed', () => {
+    // range 40.625 + accuracy 8, then lag 54
     expect(fixBoundMeters(lagged(18), 200)).toBeCloseTo(102.625, 9);
-    expect(fixBoundMeters(lagged(18), 75)).toBe(75);
+    // The ceiling caps only the signal part: 40 + 54.
+    expect(fixBoundMeters(lagged(18), 40)).toBe(94);
     expect(fixBoundMeters(lagged(0), 200)).toBeCloseTo(48.625, 9);
   });
 });
@@ -137,5 +142,76 @@ describe('anchorRadiusMeters', () => {
 
   it('with no fixes, the one-fix radius', () => {
     expect(anchorRadiusMeters(origin, [], haversineMeters)).toBe(30);
+  });
+});
+
+describe('fixReach: moving a fix for the phone\u2019s motion', () => {
+  const T = new Date('2026-01-01T00:00:30Z');
+  /** A fix at 0,0 heard `lag` seconds after its position was taken. */
+  const moving = (lag: number, details: Record<string, unknown>, accuracy = 4) => ({
+    latitude: 0,
+    longitude: 0,
+    accuracy_meters: accuracy,
+    fix_at: T,
+    details: { advertised_rssi: -88, discovery_timestamp: T.getTime() + lag * 1000, ...details },
+  });
+  const origin = { latitude: 0, longitude: 0 };
+  const northOf = (p: { latitude: number; longitude: number }) => (p.latitude * 6_371_008.8 * Math.PI) / 180;
+  const eastOf = (p: { latitude: number; longitude: number }) => (p.longitude * 6_371_008.8 * Math.PI) / 180;
+
+  it('heard after the position was taken: moves forward along the course by speed x lag', () => {
+    const r = fixReach(moving(15, { speed: 7, course: 0, speed_accuracy: 1, course_accuracy: 5 }), 150);
+    expect(northOf(r.point)).toBeCloseTo(105, 6);
+    expect(eastOf(r.point)).toBeCloseTo(0, 6);
+    expect(haversineMeters(r.point, origin)).toBeCloseTo(105, 3);
+    expect(r.movedMeters).toBeCloseTo(105, 9);
+    const east = fixReach(moving(10, { speed: 3, course: 90, speed_accuracy: 0, course_accuracy: 0 }), 150);
+    expect(eastOf(east.point)).toBeCloseTo(30, 6);
+    expect(northOf(east.point)).toBeCloseTo(0, 6);
+  });
+
+  it('heard before the position was taken: moves back along the course', () => {
+    const r = fixReach(moving(-10, { speed: 5, course: 0, speed_accuracy: 0, course_accuracy: 0 }), 150);
+    expect(northOf(r.point)).toBeCloseTo(-50, 6);
+    expect(lagSeconds(moving(-10, {}))).toBe(-10);
+  });
+
+  it('the motion part is the uncertainty of the move, added after the ceiling', () => {
+    const r = fixReach(moving(15, { speed: 7, course: 0, speed_accuracy: 1, course_accuracy: 5 }), 150);
+    // signal: min(150, 135.5 + 4) = 139.5; motion: hypot(1 x 15, 105 x 5 deg)
+    const motion = Math.hypot(15, 105 * ((5 * Math.PI) / 180));
+    expect(r.boundMeters).toBeCloseTo(139.5 + motion, 9);
+    expect(signalBoundMeters(moving(15, {}), 150)).toBe(139.5);
+    // A tighter ceiling cuts the signal part, never the motion part.
+    expect(fixReach(moving(15, { speed: 7, course: 0, speed_accuracy: 1, course_accuracy: 5 }), 100).boundMeters).toBeCloseTo(
+      100 + motion,
+      9
+    );
+  });
+
+  it('a missing speed or course accuracy is a quarter of the displacement for that term', () => {
+    expect(MOVE_ERROR_SHARE).toBe(0.25);
+    const r = fixReach(moving(10, { speed: 4, course: 180, speed_accuracy: -1, course_accuracy: -1 }), 200);
+    expect(northOf(r.point)).toBeCloseTo(-40, 6);
+    const signal = signalBoundMeters(moving(10, {}), 200);
+    expect(r.boundMeters).toBeCloseTo(signal + Math.hypot(10, 10), 9);
+  });
+
+  it('no course, no speed, or no discovery time: stays put with the whole lag allowance', () => {
+    for (const details of [{ speed: 7 }, { speed: 7, course: -1 }, { course: 90 }, { speed: -1, course: 90 }]) {
+      const r = fixReach(moving(15, details), 150);
+      expect(r.point).toEqual(origin);
+      expect(r.movedMeters).toBe(0);
+      expect(r.boundMeters).toBeCloseTo(signalBoundMeters(moving(15, details), 150) + lagMeters(moving(15, details)), 9);
+    }
+    const none = fixReach({ latitude: 0, longitude: 0, accuracy_meters: 4, fix_at: T, details: { advertised_rssi: -88, speed: 7, course: 0 } }, 150);
+    expect(none.point).toEqual(origin);
+    expect(none.boundMeters).toBe(139.5);
+  });
+
+  it('speed 0 with a course does not move it, and adds nothing', () => {
+    const r = fixReach(moving(15, { speed: 0, course: 30, speed_accuracy: 0, course_accuracy: 10 }), 200);
+    expect(r.point.latitude).toBeCloseTo(0, 12);
+    expect(r.boundMeters).toBeCloseTo(signalBoundMeters(moving(15, {}), 200), 9);
   });
 });

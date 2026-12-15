@@ -64,7 +64,7 @@ import {
   type Point,
 } from './rules.js';
 import { classifyReporter, ownIdsFor, ownReporterIndex, type OwnReporters } from './reporters.js';
-import { anchorRadiusMeters, ceilingFor, fixBoundMeters } from './bound.js';
+import { anchorRadiusMeters, ceilingFor, fixBoundMeters, fixReach } from './bound.js';
 import { isWeakTrailingOwnFix, weakFixSettings, type WeakFixSettings } from './weak-fix.js';
 import {
   ownerPhones,
@@ -109,6 +109,8 @@ export interface AnchorInfo {
   distanceMeters: number;
   /** The bound the fix was tested against (bound.ts), when it was. */
   boundMeters?: number;
+  /** How far the fix was moved for the reporting phone's motion before the test (bound.ts, fixReach). */
+  movedMeters?: number;
   /** How far the tracker may be from the anchor point (bound.ts, anchorRadiusMeters). */
   radiusMeters: number;
   /**
@@ -150,15 +152,16 @@ interface AnchorPoint {
 /**
  * True when the newest polled fixes put the tracker back at its anchor: there
  * are `closeFixes` of them, the newest is an other fix, and each is an own fix
- * or an other fix within its own bound (`boundOf`) of the anchor. A fix with
- * no reporter breaks the run. `newestPolled` is newest first and holds no
- * history fix.
+ * or an other fix whose tested point is within its own reach of the anchor
+ * (`reachOf`: the point, moved for the phone's motion, and the distance it may
+ * be off). A fix with no reporter breaks the run. `newestPolled` is newest
+ * first and holds no history fix.
  */
 export function isBackAtAnchor(
   newestPolled: readonly FixRow[],
   classOf: (fix: FixRow) => 'own' | 'other' | 'unknown',
   anchor: Point,
-  boundOf: (fix: FixRow) => number,
+  reachOf: (fix: FixRow) => { point: Point; meters: number },
   closeFixes: number
 ): boolean {
   if (closeFixes < 1 || newestPolled.length < closeFixes) return false;
@@ -167,7 +170,9 @@ export function isBackAtAnchor(
   return run.every((fix) => {
     const cls = classOf(fix);
     if (cls === 'own') return true;
-    return cls === 'other' && haversineMeters(fix, anchor) <= boundOf(fix);
+    if (cls !== 'other') return false;
+    const reach = reachOf(fix);
+    return haversineMeters(reach.point, anchor) <= reach.meters;
   });
 }
 
@@ -207,11 +212,12 @@ export function pickAnchorFixes<T extends FixRow>(newestOwn: readonly T[], ancho
   return kept.length > 0 ? kept.slice(0, anchorFixes) : newest;
 }
 
-function anchorInfo(anchor: AnchorPoint, from: Point, boundMeters?: number): AnchorInfo {
+function anchorInfo(anchor: AnchorPoint, from: Point, boundMeters?: number, movedMeters?: number): AnchorInfo {
   return {
     distanceMeters: haversineMeters(from, anchor.point),
     radiusMeters: anchor.radiusMeters,
     ...(boundMeters !== undefined ? { boundMeters } : {}),
+    ...(movedMeters ? { movedMeters } : {}),
     kind: anchor.kind,
     at: anchor.at,
     ...(anchor.fixes !== undefined ? { fixes: anchor.fixes } : {}),
@@ -405,12 +411,16 @@ export class ConditionEngine {
     if (open && anchorPoint) {
       const run = await this.store.newestPolledFixes(tracker.id, closeFixes);
       const classOf = (fix: FixRow) => classifyReporter(fix.reported_by, ownIds);
-      // Circle against circle: the fix's bound plus the anchor's radius.
-      const boundOf = (fix: FixRow) => fixBoundMeters(fix, ceilingMeters) + anchorPoint.radiusMeters;
-      if (isBackAtAnchor(run, classOf, anchorPoint.point, boundOf, closeFixes)) {
+      // Circle against circle: the fix's bound plus the anchor's radius, from
+      // the fix's tested point.
+      const reachOf = (fix: FixRow) => {
+        const r = fixReach(fix, ceilingMeters);
+        return { point: r.point, meters: r.boundMeters + anchorPoint.radiusMeters };
+      };
+      if (isBackAtAnchor(run, classOf, anchorPoint.point, reachOf, closeFixes)) {
         const anchor = anchorInfo(anchorPoint, run[0]!);
         const others = run.slice(0, closeFixes).filter((f) => classOf(f) === 'other');
-        const boundMeters = Math.max(...others.map(boundOf));
+        const boundMeters = Math.max(...others.map((f) => reachOf(f).meters));
         return this.apply(
           tracker,
           'stranger-ping',
@@ -422,8 +432,9 @@ export class ConditionEngine {
     }
     if (cls === 'unknown') return this.apply(tracker, 'stranger-ping', 'keep', ctx, summary);
 
-    const bound = fixBoundMeters(newest, ceilingMeters);
-    const anchor = anchorPoint ? anchorInfo(anchorPoint, newest, bound) : null;
+    const reach = fixReach(newest, ceilingMeters);
+    const bound = reach.boundMeters;
+    const anchor = anchorPoint ? anchorInfo(anchorPoint, reach.point, bound, reach.movedMeters) : null;
     const pingCtx: Context = { ...ctx, anchor };
     const withOwnerClose = (v: Extract<WithOwnerVerdict, { kind: 'with' }>): Context => ({
       ...ctx,
@@ -857,7 +868,10 @@ export function message(
     } else {
       body += ` ${Math.round(ctx.anchor.distanceMeters)} m from its anchor, ${what}, ${anchorAge} old.`;
       if (ctx.anchor.boundMeters !== undefined) {
-        body += ` The bound for this fix, from its signal and accuracy, is ${Math.round(ctx.anchor.boundMeters)} m; anchor ±${Math.round(ctx.anchor.radiusMeters)} m.`;
+        if (ctx.anchor.movedMeters) {
+          body += ` The fix was moved ${Math.round(ctx.anchor.movedMeters)} m along the reporting phone's course, to where it was when it heard the tracker.`;
+        }
+        body += ` The bound for this fix, from its signal, accuracy and the phone's motion, is ${Math.round(ctx.anchor.boundMeters)} m; anchor ±${Math.round(ctx.anchor.radiusMeters)} m.`;
       }
     }
   }
