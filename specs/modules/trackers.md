@@ -134,19 +134,36 @@ module tells them apart.
   means the phone was far from the tracker, up to about 100 meters, while the
   fix still carries the phone's small accuracy radius. So when the owner leaves
   a tracker where it is, the phone's last faint report puts the tracker where
-  the owner went. An own fix is weak trailing when all of these hold:
-  - its `advertised_rssi` (in `details`, a negative whole number of dBm) is a
-    number, and at or below `weakRssi` (default -88);
-  - among the up to three own fixes just before it in time that carry a numeric
-    `advertised_rssi` and are no more than `weakWindowMinutes` (default 30)
-    older, at least one is stronger than it by `weakDropDb` (default 10) or more.
+  the owner went.
 
-  An own fix with no numeric `advertised_rssi` (a history fix never has one) is
-  never weak trailing. Neither is a weak own fix with no such earlier own fix,
-  or one that follows fixes as weak as itself: then it may be all there is to
-  go on. `ignoreWeakOwnFixes` (default true) turns the whole behavior off; it
-  and the three thresholds are set in the rules file's `defaults` or per
-  tracker. A weak trailing own fix is still an own fix everywhere else: it
+  A fix has a **signal reading** when its `advertised_rssi` (in `details`, a
+  negative whole number of dBm) is a number below 0. The vendor sends 0 when it
+  has no reading, so 0, a positive value, a non-number or no value at all is
+  no reading. A fix is **moving** when its `speed` (in `details`, meters per
+  second) is a number at or above `movingSpeed` (default 1). A negative speed
+  is the phone saying it does not know, and is not moving.
+
+  An own fix is weak trailing in either of two cases.
+  1. **A faint report after stronger ones.** All of these hold:
+     - it has a signal reading, at or below `weakRssi` (default -88);
+     - among the up to three own fixes just before it in time that have a
+       signal reading and are no more than `weakWindowMinutes` (default 30)
+       older, at least one is stronger than it by `weakDropDb` (default 10) or
+       more.
+  2. **A report from a phone on the move with no usable signal.** It is moving,
+     and it has no signal reading or one at or below `weakRssi`. A phone that
+     is walking or driving past and hears the tracker faintly, or reports it
+     with no reading at all, says where the phone was going, not where the
+     tracker is. A tracker carried by the owner is heard strongly, so a strong
+     moving own fix is kept.
+
+  Otherwise an own fix is not weak trailing: an own fix with no signal reading
+  that is not moving (a history fix never has either) is kept, and so is a weak
+  own fix that is not moving with no stronger earlier own fix, or one that
+  follows fixes as weak as itself: then it may be all there is to go on.
+  `ignoreWeakOwnFixes` (default true) turns the whole behavior off; it, the
+  three thresholds and `movingSpeed` are set in the rules file's `defaults` or
+  per tracker. A weak trailing own fix is still an own fix everywhere else: it
   closes `stranger-ping` and counts for `stale` like any other.
 
 ## The poll
@@ -229,7 +246,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther than `jitterMeters` from the tracker's anchor (the median of its recent own fixes), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within `jitterMeters` of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther from the tracker's anchor (the median of its recent own fixes) than that fix's **bound** (set by its signal strength, accuracy and report lag, at most `ceilingMeters`) plus the anchor's **radius** (how well the anchor is known), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within their bounds plus the radius of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -253,22 +270,85 @@ poll.
   own fixes before it. The median alone does not cover this when the weak fix is
   the newest and `anchorFixes` is small. If leaving them out would leave no own
   fix at all, the anchor uses the newest `anchorFixes` own fixes as they are. A
-  tracker with no own fix on record uses its oldest fix stored by the poll. The test is plain distance, `distance > jitterMeters`, with
-  no allowance for accuracy: the default is tight (75 meters) on purpose, and a
-  false alarm is preferred to a missed one. It is on for every watched tracker
-  unless its entry says `"strangerPing": false`, and `jitterMeters` and
-  `anchorFixes` are set per tracker or in `defaults`. While it is open, an other
-  fix farther than `jitterMeters` from the fix last announced is announced again
-  at `interrupt`, because the thing is moving. The body adds the distance from
-  the anchor and the anchor's age, which is the age of the newest own fix it was
-  built from.
+  tracker with no own fix on record uses its oldest fix stored by the poll.
+  It is on for every watched tracker unless its entry says
+  `"strangerPing": false`, and `ceilingMeters` and `anchorFixes` are set per
+  tracker or in `defaults`. While it is open, an other fix farther than
+  `ceilingMeters` from the fix last announced is announced again at
+  `interrupt`, because the thing is moving. The body adds the distance from the
+  anchor, the bound the fix was tested against, the anchor's radius
+  (`anchor ±N m`), and the anchor's age, which is the age of the newest own fix
+  it was built from.
+- **The anchor's radius.** The anchor is a point and a radius: how far the
+  tracker may really be from the point, given the evidence behind it. One own
+  fix is fragile, and own fixes that disagree say the point is loose, so:
+
+  ```
+  radius = max(15 m, 30 m / sqrt(n), median distance of those n own fixes from the anchor)
+  ```
+
+  where `n` is the number of own fixes the median was taken over. 30 m is what
+  one own fix is worth: the owner's phone was within Bluetooth range of the
+  tracker when it reported, and its position carries GPS scatter. More fixes
+  shrink it, down to the 15 m floor; scattered ones hold it open. The fixes'
+  own `accuracy_meters` is not used: an owner's phone at rest repeats one
+  cached position with a coarse accuracy (150 m is common) while its reports
+  land within a few meters of each other, so the accuracy says nothing about
+  the anchor. An anchor that is the oldest polled fix (no own fix on record)
+  has that fix's bound as its radius. The two constants are fixed in code, from
+  a replay of a parked tracker's reports against its known position: the true
+  spot fell inside the circle at every stage.
+
+  The tests become circle against circle: an other fix opens when
+  `distance > bound + radius`, that is, when the fix's circle and the anchor's
+  do not touch, and a fix in a close run is back when
+  `distance <= bound + radius`. `ceilingMeters` caps the bound only, not the
+  sum: the radius measures the anchor, not the report, and capping the sum
+  would let a poorly known anchor raise alarms from ordinary reports.
+- **The bound.** An other fix's position is the reporting phone's, and a phone
+  hears a tracker from farther off the weaker the signal is: a long-range tag
+  in a parked car is heard by phones passing up to about 140 meters away. So
+  whether an other fix still fits the tracker being at its anchor is tested
+  against a bound worked out for that fix:
+
+  ```
+  range(rssi) = 20 m                              rssi at or above -60
+              = 20 m + 4.125 m × (-60 - rssi)     rssi between -60 and -100
+              = 185 m                             rssi at or below -100
+  lag         = |fix time - discovery_timestamp| × speed
+  bound       = min(ceilingMeters, max(30 m, range(rssi) + accuracy + lag))
+  ```
+
+  `rssi` is the fix's signal reading (see "Whose phone reported it") and
+  `accuracy` its `accuracy_meters`. The **lag** allows for a report whose
+  position was taken some seconds before or after the phone heard the tracker
+  (`discovery_timestamp` in `details`, epoch milliseconds): a moving phone was
+  that far along by then. Reports lag by up to about 25 seconds either way.
+  `speed` is the fix's `speed` when it is 0 or more, and 3 meters per second
+  when the phone did not say (a negative or missing speed). No
+  `discovery_timestamp` means no lag. In the replay a strong report (-65 dBm)
+  landed 100 m from a parked car, 18 seconds after the phone heard it with no
+  speed given: without the lag it was a false alarm. A fix with no signal reading, or with no
+  accuracy, has the bound `ceilingMeters`: nothing says the phone was close.
+  The 30 m floor keeps a strong, precise fix from opening on the scatter of
+  GPS alone, and `ceilingMeters` (default 75, a number above 0) is the most any
+  fix is allowed, so a tracker whose owner wants a tighter or looser alarm sets
+  it: a parked car heard from the street wants a larger one. When
+  `ceilingMeters` is below 30 it is the bound for every fix. The curve's
+  numbers are fixed in code, from a replay of real street reports; only the
+  ceiling is a setting.
+- **`jitterMeters`** is the old name of `ceilingMeters`, from when the test was
+  one flat distance. It is still read, so an existing rules file keeps working:
+  per tracker, `ceilingMeters` wins over `jitterMeters` in the same entry, and
+  either one in an entry wins over `defaults`; in `defaults`, `ceilingMeters`
+  wins over `jitterMeters`. New files use `ceilingMeters`.
 - An open **`stranger-ping`** also closes when later fixes put the tracker back
   where it was left. One outlying other fix can open it, and without this it
   would stay open until an own phone next heard the tracker, however many other
   phones reported it back at its anchor in between. It closes when the newest
   `closeFixes` fixes stored by the poll (default 2, a whole number of at least
-  1, set per tracker or in `defaults`) are each within `jitterMeters` of the
-  current anchor, each has a reporter, and the newest of them is an other fix.
+  1, set per tracker or in `defaults`) are each within their own bound plus the
+  radius of the current anchor, each has a reporter, and the newest of them is an other fix.
   An own fix in that run counts as within. History fixes are skipped:
   they neither count toward the run nor break it. Requiring more than one fix
   keeps a single report near the anchor from closing an alarm the next report
@@ -276,8 +356,10 @@ poll.
   `stranger-ping`, not only when a fix arrives, so a condition already open is
   closed by the next poll once its newest fixes qualify. The close is an
   ordinary close: one `notice` if the open had been announced, saying that
-  another phone reported it back within `jitterMeters` of its anchor. After it
-  closes, a later other fix beyond `jitterMeters` opens a new one as usual.
+  another phone reported it back near its anchor, and stating the largest bound
+  plus radius among the other fixes in the run as the distance it is back
+  within. After it closes, a later other fix beyond its bound plus the radius
+  opens a new one as usual.
 - **With the owner.** When the owner carries a tracker somewhere new and the
   owner's phone has not reported it for a while, a stranger's phone can report
   it at the new place, beside the owner. So before `stranger-ping` opens on an
@@ -296,7 +378,7 @@ poll.
     `dt = |F.fix_at - P.fix_at|` in seconds. The tracker is with the owner when,
     for some phone, `dt <= withOwnerMinutes * 60` and
     `distance(P, F) <= withOwnerMeters + withOwnerSpeed * dt`. Defaults:
-    `withOwnerMeters` 75 (the default `jitterMeters`), `withOwnerMinutes` 15,
+    `withOwnerMeters` 75 (the default `ceilingMeters`), `withOwnerMinutes` 15,
     `withOwnerSpeed` 5 meters per second. Plain distance, no allowance for
     accuracy.
   - **The hold.** When the test fails but a phone was live just before F, a
@@ -432,15 +514,16 @@ The rules file is instance data and lives outside this repository. An
   "zones": { "home": { "latitude": 0, "longitude": 0, "radiusMeters": 150 } },
   "trackers": [
     { "match": { "name": "EXAMPLE bike" }, "staleHours": 24, "zone": "home" },
-    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72, "jitterMeters": 40 },
+    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72, "ceilingMeters": 40 },
+    { "match": { "name": "EXAMPLE car" }, "ceilingMeters": 200 },
     { "match": { "name": "EXAMPLE suitcase" }, "strangerPing": false },
     { "match": { "name": "EXAMPLE scooter" }, "missing": true }
   ],
   "defaults": {
-    "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75,
+    "remindHours": 24, "defaultAccuracyMeters": 150, "ceilingMeters": 75,
     "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3,
     "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10,
-    "weakWindowMinutes": 30, "withOwner": true, "withOwnerMeters": 75,
+    "weakWindowMinutes": 30, "movingSpeed": 1, "withOwner": true, "withOwnerMeters": 75,
     "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerHoldMinutes": 5
   }
 }

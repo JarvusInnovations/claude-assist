@@ -173,11 +173,16 @@ export interface TrackerRuleEntry {
   zone?: string;
   /** false turns `stranger-ping` off for this tracker; it is on by default. */
   strangerPing?: boolean;
-  /** stranger-ping distance threshold in meters; falls back to defaults.jitterMeters. */
+  /**
+   * stranger-ping: the most any fix's bound may be, in meters (see bound.ts);
+   * falls back to `jitterMeters` in this entry, then defaults.ceilingMeters.
+   */
+  ceilingMeters?: number;
+  /** @deprecated The old name of `ceilingMeters`, still read when that is absent. */
   jitterMeters?: number;
   /** stranger-ping anchor: the median of this many newest own fixes; falls back to defaults.anchorFixes. */
   anchorFixes?: number;
-  /** stranger-ping close: this many newest polled fixes back within jitterMeters of the anchor; falls back to defaults.closeFixes. */
+  /** stranger-ping close: this many newest polled fixes back within their bounds of the anchor; falls back to defaults.closeFixes. */
   closeFixes?: number;
   /** A thing known to be gone: every new fix is announced at interrupt. */
   missing?: boolean;
@@ -193,6 +198,8 @@ export interface TrackerRuleEntry {
   weakDropDb?: number;
   /** Weak trailing: the earlier own fixes compared are at most this many minutes older. */
   weakWindowMinutes?: number;
+  /** Weak trailing: an own fix at or above this speed (m/s) with no usable signal. */
+  movingSpeed?: number;
   /** false turns the with-owner test and hold off for stranger-ping; falls back to defaults. */
   withOwner?: boolean;
   /** With-owner: base distance in meters between a phone position and the other fix. */
@@ -211,7 +218,8 @@ export interface RulesDefaults {
   remindHours: number;
   defaultAccuracyMeters: number;
   staleHours: number;
-  jitterMeters: number;
+  /** The stranger-ping ceiling; a rules file's `defaults.jitterMeters` is read into it when it is absent. */
+  ceilingMeters: number;
   anchorFixes: number;
   closeFixes: number;
   clusterMeters: number;
@@ -220,6 +228,7 @@ export interface RulesDefaults {
   weakRssi: number;
   weakDropDb: number;
   weakWindowMinutes: number;
+  movingSpeed: number;
   withOwner: boolean;
   withOwnerMeters: number;
   withOwnerMinutes: number;
@@ -238,7 +247,7 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   remindHours: 24,
   defaultAccuracyMeters: 150,
   staleHours: 24,
-  jitterMeters: 75,
+  ceilingMeters: 75,
   anchorFixes: 5,
   closeFixes: 2,
   clusterMeters: 150,
@@ -247,6 +256,7 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   weakRssi: -88,
   weakDropDb: 10,
   weakWindowMinutes: 30,
+  movingSpeed: 1,
   withOwner: true,
   withOwnerMeters: 75,
   withOwnerMinutes: 15,

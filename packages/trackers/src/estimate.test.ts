@@ -131,7 +131,7 @@ describe('estimateLocation: the walk back', () => {
 });
 
 describe('estimateLocation: weak trailing own fixes', () => {
-  const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 };
+  const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1 };
   const ON = { ...SETTINGS, weak: WEAK };
   const OFF = { ...SETTINGS, weak: { ...WEAK, ignoreWeakOwnFixes: false } };
   /** An own fix `n` meters north at hour `h` with an advertised_rssi. */
