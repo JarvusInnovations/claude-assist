@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { TrackerEstimate, TrackerFixesResponse, TrackerListResponse } from "@/types/api";
+import type { TrackerEstimate, TrackerFixesResponse, TrackerListResponse, TrackerMotionResponse } from "@/types/api";
 
 export const trackersApi = {
   list: () => api.get<TrackerListResponse>("/trackers"),
@@ -11,6 +11,9 @@ export const trackersApi = {
     const query = search.toString();
     return api.get<TrackerFixesResponse>(`/trackers/${id}/fixes${query ? `?${query}` : ""}`);
   },
+
+  /** Every tracker with a fix in the last hour: moving, speed, heading, trail. One call. */
+  motion: () => api.get<TrackerMotionResponse>("/trackers/motion"),
 
   estimate: (id: string, since?: string) =>
     api.get<TrackerEstimate>(`/trackers/${id}/estimate${since ? `?since=${encodeURIComponent(since)}` : ""}`),

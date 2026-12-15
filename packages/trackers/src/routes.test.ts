@@ -336,3 +336,61 @@ describe('unconfigured boot', () => {
     await app.close();
   });
 });
+
+describe('GET /trackers/motion', () => {
+  // Synthetic coordinates, offsets in meters north of a point in open ocean.
+  const BASE = { latitude: 10, longitude: 20 };
+  const north = (m: number) => BASE.latitude + m / 111_195;
+  const NOW = new Date('2026-03-01T12:00:00Z');
+  const MIN = 60_000;
+
+  async function motionApp(doc: unknown = null) {
+    const store = new MemoryTrackerStore();
+    const car = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-car', name: 'EXAMPLE car', kind: 'TILE', isReporter: false }, NOW);
+    const bag = await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-bag', name: 'EXAMPLE bag', kind: 'TILE', isReporter: false }, NOW);
+    await store.upsertTracker({ provider: 'tile', providerTrackerId: 'fake-keys', name: 'EXAMPLE keys', kind: 'TILE', isReporter: false }, NOW);
+    const put = (id: string, minutesAgo: number, m: number) =>
+      store.insertFix(
+        id,
+        { at: new Date(NOW.getTime() - minutesAgo * MIN), latitude: north(m), longitude: BASE.longitude, accuracyMeters: 10, reportedBy: 'fake-stranger', details: {} },
+        NOW
+      );
+    // The car drives north at 15 m/s, a fix every 3 minutes.
+    for (const k of [0, 1, 2, 3, 4]) await put(car.id, 12 - k * 3, k * 2700);
+    // The bag sits still, its fixes 120 m apart at most; one fix is older than an hour.
+    for (const [ago, m] of [[50, 0], [40, 60], [30, -60], [12, 55], [7, -55], [2, 0], [90, 5000]] as const) await put(bag.id, ago, m);
+    const app = Fastify();
+    await app.register(registerTrackerRoutes, {
+      store,
+      now: () => NOW,
+      ...(doc ? { rules: { current: async () => parseRules(doc) } } : {}),
+    });
+    return { app, car, bag };
+  }
+
+  it('answers every tracker with a fix in the last hour, in one call', async () => {
+    const { app, car, bag } = await motionApp();
+    const body = (await app.inject({ method: 'GET', url: '/trackers/motion' })).json();
+    expect(body.window_minutes).toBe(60);
+    expect(body.trackers.map((t: { tracker_id: string }) => t.tracker_id).sort()).toEqual([car.id, bag.id].sort());
+    const c = body.trackers.find((t: { tracker_id: string }) => t.tracker_id === car.id);
+    expect(c.moving).toBe(true);
+    expect(c.speed_source).toBe('fixes');
+    expect(c.speed_mps).toBeCloseTo(15, 0);
+    expect(c.heading_degrees).toBeCloseTo(0, 0);
+    expect(c.trail).toHaveLength(5);
+    expect(c.trail[0]).toMatchObject({ reporter_class: 'other' });
+    expect(new Date(c.trail[0].fix_at).getTime()).toBeLessThan(new Date(c.trail[4].fix_at).getTime());
+    const b = body.trackers.find((t: { tracker_id: string }) => t.tracker_id === bag.id);
+    expect(b).toMatchObject({ moving: false, speed_mps: null, heading_degrees: null, trail: [] });
+    expect(new Date(b.newest_fix_at).getTime()).toBe(NOW.getTime() - 2 * MIN);
+  });
+
+  it('reads the ceiling from the rules: a tight ceiling turns the bag scatter into movement', async () => {
+    const doc = { trackers: [{ match: { name: 'EXAMPLE bag' }, ceilingMeters: 20 }] };
+    const { app, bag } = await motionApp(doc);
+    const body = (await app.inject({ method: 'GET', url: '/trackers/motion' })).json();
+    const b = body.trackers.find((t: { tracker_id: string }) => t.tracker_id === bag.id);
+    expect(b.moving).toBe(true);
+  });
+});
