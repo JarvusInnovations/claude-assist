@@ -97,6 +97,12 @@ export interface TrackerStore extends ClientIdStore {
    * for the stranger-ping with-owner test. Empty when no tracker is given.
    */
   fixesOfTrackersBetween(trackerIds: string[], from: Date, to: Date): Promise<FixRow[]>;
+  /**
+   * Every tracker's fixes with `fix_at >= since`, any source, at most
+   * `perTrackerLimit` per tracker (its newest), newest first within each
+   * tracker: what the motion route reads, in one query.
+   */
+  recentFixes(since: Date, perTrackerLimit: number): Promise<FixRow[]>;
 
   /**
    * Remember a reporter id seen on a reporting device's own fix. Idempotent on
@@ -376,6 +382,21 @@ export class PgTrackerStore implements TrackerStore {
       WHERE tracker_id = ANY(${trackerIds}::uuid[])
         AND fix_at >= ${from} AND fix_at <= ${to}
       ORDER BY fix_at ASC
+    `;
+    return rows.map(toFixRow);
+  }
+
+  async recentFixes(since: Date, perTrackerLimit: number): Promise<FixRow[]> {
+    // LATERAL per tracker, so each read is a range on the (tracker_id, fix_at) index.
+    const rows = await this.sql<FixRow[]>`
+      SELECT f.* FROM trackers.trackers t
+      CROSS JOIN LATERAL (
+        SELECT * FROM trackers.fixes
+        WHERE tracker_id = t.id AND fix_at >= ${since}
+        ORDER BY fix_at DESC
+        LIMIT ${perTrackerLimit}
+      ) f
+      ORDER BY f.tracker_id, f.fix_at DESC
     `;
     return rows.map(toFixRow);
   }

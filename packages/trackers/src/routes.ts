@@ -8,6 +8,8 @@
  *                                          with its reported_by, reporter_class and
  *                                          allowlisted details
  *   GET /trackers/:id/estimate?since=      where it probably is
+ *   GET /trackers/motion                   every tracker with a fix in the last
+ *                                          hour: moving, speed, heading, trail
  *   GET /trackers/conditions?open=true     open (and, without the flag, recent) conditions
  *
  * The module never holds the vendor payload, so there is nothing to strip here:
@@ -23,6 +25,8 @@ import type { RulesSource } from './rules-file.js';
 import { classifyReporter, ownReporterIndex, type OwnReporters } from './reporters.js';
 import { EPISODE_CAP, estimateLocation } from './estimate.js';
 import { weakFixSettings } from './weak-fix.js';
+import { ceilingFor } from './bound.js';
+import { MOTION_FIX_CAP, MOTION_WINDOW_MINUTES, trackerMotion } from './motion.js';
 
 /** The street tile server the admin map draws on, and the attribution it must show. */
 export interface MapTiles {
@@ -109,6 +113,40 @@ export const registerTrackerRoutes: FastifyPluginAsync<TrackerRoutesConfig> = as
       count: trackers.length,
       map: { tile_url: map.tileUrl, attribution: map.attribution },
     };
+  });
+
+  // Moving, and its trail: one read of every tracker's last hour, judged per
+  // tracker with its own ceiling and weak trailing settings. See motion.ts.
+  fastify.get('/trackers/motion', async () => {
+    const at = now();
+    const since = new Date(at.getTime() - MOTION_WINDOW_MINUTES * 60_000);
+    const [trackers, recent, ownRows, currentRules] = await Promise.all([
+      store.listTrackers(),
+      store.recentFixes(since, MOTION_FIX_CAP),
+      store.listOwnReporters(),
+      rules ? rules.current() : Promise.resolve(null),
+    ]);
+    const own = ownReporterIndex(ownRows);
+    const defaults = currentRules?.defaults ?? DEFAULT_RULES_DEFAULTS;
+    const byTracker = new Map<string, FixRow[]>();
+    for (const f of recent) {
+      const list = byTracker.get(f.tracker_id) ?? [];
+      list.push(f);
+      byTracker.set(f.tracker_id, list);
+    }
+    const out = [];
+    for (const t of trackers) {
+      const fixes = byTracker.get(t.id);
+      if (!fixes || fixes.length === 0) continue;
+      const entry = currentRules ? matchRule(t, currentRules) : null;
+      const motion = trackerMotion(
+        fixes.map((f) => withClass(f, own, t.provider)),
+        at,
+        { ceilingMeters: ceilingFor(entry, defaults), weak: weakFixSettings(entry, defaults) }
+      );
+      out.push({ tracker_id: t.id, name: t.name, ...motion });
+    }
+    return { at, window_minutes: MOTION_WINDOW_MINUTES, trackers: out };
   });
 
   fastify.get<{ Querystring: { open?: string; limit?: string } }>(
