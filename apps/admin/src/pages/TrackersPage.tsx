@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, Globe, MapPin, Smartphone } from "lucide-react";
@@ -27,10 +27,22 @@ import {
   styleFixes,
   type TimeWindow,
 } from "@/lib/trackers-view";
-import type { TrackerEstimate, TrackerSummary } from "@/types/api";
+import { TRAIL_COLOR, TRAIL_TICK_MS, toMapTrails } from "@/lib/trackers-trail";
+import type { TrackerEstimate, TrackerMotion, TrackerSummary } from "@/types/api";
 
 const EVERYTHING = "all";
 const FIX_LIMIT = 1000;
+const MOTION_REFETCH_MS = 60_000;
+
+/** A clock that ticks every `intervalMs`, so a trail keeps fading while the page is open. */
+function useTickingNow(intervalMs: number): number {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return nowMs;
+}
 
 /**
  * Trackers: the list, one tracker's scatter on a street map, and an
@@ -53,6 +65,14 @@ export function TrackersPage() {
   };
 
   const list = useQuery({ queryKey: ["trackers"], queryFn: trackersApi.list, refetchInterval: 60_000 });
+  // One call for every tracker's last hour: which are moving, and their trails.
+  const motion = useQuery({
+    queryKey: ["trackers", "motion"],
+    queryFn: trackersApi.motion,
+    refetchInterval: MOTION_REFETCH_MS,
+  });
+  const motionList = motion.data?.trackers ?? EMPTY_MOTION;
+  const nowMs = useTickingNow(TRAIL_TICK_MS);
   const { watched, rest } = useMemo(() => splitTrackers(list.data?.trackers ?? []), [list.data]);
   const current = list.data?.trackers.find((t) => t.id === selected);
   const tiles = list.data?.map;
@@ -88,7 +108,13 @@ export function TrackersPage() {
 
         <div className="space-y-3 min-w-0">
           {tiles && selected === EVERYTHING && (
-            <EverythingView trackers={watched} tileUrl={tiles.tile_url} attribution={tiles.attribution} />
+            <EverythingView
+              trackers={watched}
+              motion={motionList}
+              nowMs={nowMs}
+              tileUrl={tiles.tile_url}
+              attribution={tiles.attribution}
+            />
           )}
           {tiles && current && (
             <TrackerView
@@ -96,6 +122,8 @@ export function TrackersPage() {
               timeWindow={timeWindow}
               now={now}
               onWindow={(w) => setParam("window", w === "episode" ? null : w)}
+              motion={motionList}
+              nowMs={nowMs}
               tileUrl={tiles.tile_url}
               attribution={tiles.attribution}
             />
@@ -207,6 +235,8 @@ function TrackerView({
   timeWindow,
   now,
   onWindow,
+  motion,
+  nowMs,
   tileUrl,
   attribution,
 }: {
@@ -214,6 +244,8 @@ function TrackerView({
   timeWindow: TimeWindow;
   now: Date;
   onWindow: (w: TimeWindow) => void;
+  motion: TrackerMotion[];
+  nowMs: number;
   tileUrl: string;
   attribution: string;
 }) {
@@ -254,6 +286,8 @@ function TrackerView({
     return e ? toMapEstimate(e, false) : [];
   }, [estimate.data]);
 
+  const trails = useMemo(() => toMapTrails(motion, new Set([tracker.id])), [motion, tracker.id]);
+
   const e = estimate.data;
   return (
     <Card className="gap-3 py-4">
@@ -286,9 +320,12 @@ function TrackerView({
           attribution={attribution}
           fixes={mapFixes}
           estimates={mapEstimates}
+          trails={trails}
+          nowMs={nowMs}
           className="h-[55vh] min-h-[320px] w-full rounded-md border"
         />
         <Legend />
+        {trails.length > 0 && <TrailLegend />}
         {e && (
           <p className="text-sm text-muted-foreground">
             Estimate: {BASIS_LABEL[e.basis]}
@@ -309,10 +346,14 @@ function TrackerView({
 
 function EverythingView({
   trackers,
+  motion,
+  nowMs,
   tileUrl,
   attribution,
 }: {
   trackers: TrackerSummary[];
+  motion: TrackerMotion[];
+  nowMs: number;
   tileUrl: string;
   attribution: string;
 }) {
@@ -327,6 +368,7 @@ function EverythingView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [estimates.map((q) => q.dataUpdatedAt).join(",")]
   );
+  const trails = useMemo(() => toMapTrails(motion, new Set(trackers.map((t) => t.id))), [motion, trackers]);
   return (
     <Card className="gap-3 py-4">
       <CardHeader className="px-4">
@@ -338,8 +380,11 @@ function EverythingView({
           attribution={attribution}
           fixes={[]}
           estimates={mapEstimates}
+          trails={trails}
+          nowMs={nowMs}
           className="h-[60vh] min-h-[320px] w-full rounded-md border"
         />
+        {trails.length > 0 && <TrailLegend className="pt-3" />}
       </CardContent>
     </Card>
   );
@@ -359,6 +404,29 @@ function toMapEstimate(e: TrackerEstimate, permanentLabel: boolean): MapEstimate
       permanentLabel,
     },
   ];
+}
+
+const EMPTY_MOTION: TrackerMotion[] = [];
+
+/** Shown only when a trail is on the map. */
+function TrailLegend({ className }: { className?: string }) {
+  return (
+    <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground", className)}>
+      <span className="inline-flex items-center gap-1">
+        <span
+          className="inline-block h-1.5 w-8 rounded-full"
+          style={{ background: `linear-gradient(to right, transparent, ${TRAIL_COLOR})` }}
+        />
+        moving: last hour of fixes, chevrons point the way, each segment fades over an hour
+      </span>
+      <span className="inline-flex items-center gap-1">
+        <span className="rounded-full border border-white bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-white">
+          mph
+        </span>
+        current speed
+      </span>
+    </div>
+  );
 }
 
 function Legend() {

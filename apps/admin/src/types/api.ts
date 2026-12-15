@@ -713,6 +713,37 @@ export interface TrackerFixesResponse {
   count: number;
 }
 
+/** One point of a moving tracker's trail (GET /trackers/motion). */
+export interface TrackerTrailPoint {
+  id: string;
+  fix_at: string;
+  latitude: number;
+  longitude: number;
+  reporter_class: ReporterClass;
+}
+
+/** Whether a tracker is moving, from its last hour of fixes (specs/modules/trackers.md, "Moving, and its trail"). */
+export interface TrackerMotion {
+  tracker_id: string;
+  name: string;
+  moving: boolean;
+  /** Meters per second; null unless moving. */
+  speed_mps: number | null;
+  /** `own-phone`: the owner's phone travelling with it said so; `fixes`: distance over time. */
+  speed_source: "own-phone" | "fixes" | null;
+  /** Degrees clockwise from north; null unless moving. */
+  heading_degrees: number | null;
+  newest_fix_at: string | null;
+  /** Oldest first; empty unless moving. */
+  trail: TrackerTrailPoint[];
+}
+
+export interface TrackerMotionResponse {
+  at: string;
+  window_minutes: number;
+  trackers: TrackerMotion[];
+}
+
 export interface TrackerEstimate {
   tracker_id: string;
   name: string;
