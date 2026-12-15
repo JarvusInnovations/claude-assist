@@ -56,22 +56,24 @@ async function setup(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<str
 }
 
 describe('stranger-ping', () => {
-  it('opens on an other fix with no signal reading beyond the ceiling from the newest own fix, not within it', async () => {
+  it('opens on an other fix with no signal reading beyond the ceiling plus the anchor radius, not within it', async () => {
     const { sent, fix, run, pings } = await setup();
     await fix(0, 0, OWN);
     await run(0);
-    await fix(1, 60, STRANGER); // within 75 m of the own fix: nothing
+    // One own fix: the anchor is good to ±30 m, so the test is 75 + 30 = 105 m.
+    await fix(1, 100, STRANGER); // within 105 m of the own fix: nothing
     await run(1);
     expect(pings()).toHaveLength(0);
 
-    await fix(2, 90, STRANGER); // 90 m: beyond, even though accuracy is ±500 m
+    await fix(2, 110, STRANGER); // 110 m: beyond, even though accuracy is ±500 m
     await run(2);
     expect(pings()).toHaveLength(1);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.priority).toBe('interrupt');
-    expect(sent[0]!.title).toBe('EXAMPLE bag: another phone reported it 90 m from its anchor');
+    expect(sent[0]!.title).toBe('EXAMPLE bag: another phone reported it 110 m from its anchor');
     expect(sent[0]!.body).toContain('Rule: stranger-ping.');
-    expect(sent[0]!.body).toContain('90 m from its anchor, the last own fix, 2h old.');
+    expect(sent[0]!.body).toContain('110 m from its anchor, the last own fix, 2h old.');
+    expect(sent[0]!.body).toContain('is 75 m; anchor ±30 m.');
   });
 
   it('the anchor follows the newest own fixes, not an older one', async () => {
@@ -148,7 +150,7 @@ describe('stranger-ping', () => {
 
     const viaDefaults = await setup({}, { ceilingMeters: 20 });
     await viaDefaults.fix(0, 0, OWN);
-    await viaDefaults.fix(1, 30, STRANGER);
+    await viaDefaults.fix(1, 60, STRANGER); // beyond 20 + the ±30 m anchor
     await viaDefaults.run(1);
     expect(viaDefaults.pings()).toHaveLength(1);
   });
@@ -162,7 +164,7 @@ describe('stranger-ping', () => {
 
     const viaDefaults = await setup({}, { jitterMeters: 20 });
     await viaDefaults.fix(0, 0, OWN);
-    await viaDefaults.fix(1, 30, STRANGER);
+    await viaDefaults.fix(1, 60, STRANGER); // beyond 20 + the ±30 m anchor
     await viaDefaults.run(1);
     expect(viaDefaults.pings()).toHaveLength(1);
   });
@@ -233,9 +235,9 @@ describe('stranger-ping anchor: the median of recent own fixes', () => {
     // One own fix: that fix.
     const one = await setup();
     await one.fix(0, 0, OWN);
-    await one.fix(1, 80, STRANGER);
+    await one.fix(1, 120, STRANGER);
     await one.run(1);
-    expect(one.sent[0]!.body).toContain('80 m from its anchor, the last own fix, 1h old.');
+    expect(one.sent[0]!.body).toContain('120 m from its anchor, the last own fix, 1h old.');
 
     // Two: the mean of the two (an even count averages the middle pair).
     const two = await setup();
@@ -247,6 +249,8 @@ describe('stranger-ping anchor: the median of recent own fixes', () => {
     await two.fix(3, 300, STRANGER);
     await two.run(3);
     expect(two.sent[0]!.body).toContain('200 m from its anchor, the median of the last 2 own fixes, 2h old.');
+    // The two own fixes disagree by 200 m: the anchor is only good to ±100 m.
+    expect(two.sent[0]!.body).toContain('anchor ±100 m.');
 
     // Four, out of order in time: sorted 0, 100, 300, 1000, so the anchor is at 200 m.
     const four = await setup();
@@ -333,10 +337,10 @@ describe('stranger-ping anchor: weak trailing own fixes are left out', () => {
   it('a single own fix, weak, is still the anchor', async () => {
     const s = await setup();
     await rssiFix(s, 0, 0, OWN, -95);
-    await rssiFix(s, 0.2, 80, STRANGER, -70);
+    await rssiFix(s, 0.2, 120, STRANGER, -70);
     await s.run(0.2);
     expect(s.pings()).toHaveLength(1);
-    expect(s.sent[0]!.body).toContain('80 m from its anchor, the last own fix,');
+    expect(s.sent[0]!.body).toContain('120 m from its anchor, the last own fix,');
   });
 
   it('own fixes with no rssi at all behave as before: a stray one is the anchor with anchorFixes: 1', async () => {
@@ -489,10 +493,10 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     expect(sent.filter((x) => x.priority === 'notice')).toHaveLength(1);
     expect(sent[2]).toMatchObject({
       priority: 'notice',
-      title: 'EXAMPLE bag: reported back within 75 m of its anchor by another phone',
+      title: 'EXAMPLE bag: reported back within 105 m of its anchor by another phone',
     });
     expect(sent[2]!.body).toContain('Rule: stranger-ping.');
-    expect(sent[2]!.body).toContain('The last 2 polled fixes are within 75 m of its anchor, the last own fix, 3h old.');
+    expect(sent[2]!.body).toContain('The last 2 polled fixes are within 105 m of its anchor, the last own fix, 3h old.');
     await run(4);
     expect(sent).toHaveLength(3);
   });
@@ -524,7 +528,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     await one.fix(2, 20, STRANGER);
     await one.run(2);
     expect(one.pings()[0]!.closed_at).toEqual(at(2));
-    expect(one.sent.at(-1)!.body).toContain('The last polled fix is within 75 m of its anchor');
+    expect(one.sent.at(-1)!.body).toContain('The last polled fix is within 105 m of its anchor');
 
     const viaDefaults = await opened({}, { closeFixes: 1 });
     await viaDefaults.fix(2, 20, STRANGER);
@@ -570,7 +574,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     await historyFix(3.5, 4000); // the newest fix is from history again
     await run(3.5);
     expect(pings()[0]!.closed_at).toEqual(at(3.5));
-    expect(sent.at(-1)!.title).toBe('EXAMPLE bag: reported back within 75 m of its anchor by another phone');
+    expect(sent.at(-1)!.title).toBe('EXAMPLE bag: reported back within 105 m of its anchor by another phone');
   });
 
   it('after it closes, a new outlying other fix opens a new one', async () => {
@@ -591,11 +595,11 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
 
   it('the ceiling is the distance test for closing a fix with no signal reading', async () => {
     const { fix, run, pings } = await opened({ jitterMeters: 40 });
-    await fix(2, 50, STRANGER);
+    await fix(2, 80, STRANGER);
     await fix(3, 30, STRANGER);
     await run(3);
-    expect(pings()[0]!.closed_at).toBeNull(); // 50 m is beyond 40
-    await fix(4, 35, STRANGER);
+    expect(pings()[0]!.closed_at).toBeNull(); // 80 m is beyond 40 + the ±30 m anchor
+    await fix(4, 65, STRANGER);
     await run(4);
     expect(pings()[0]!.closed_at).toEqual(at(4));
   });
@@ -678,7 +682,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
       priority: 'notice',
-      title: 'EXAMPLE bag: reported back within 75 m of its anchor by another phone',
+      title: 'EXAMPLE bag: reported back within 105 m of its anchor by another phone',
     });
   });
 });
@@ -798,15 +802,16 @@ describe('stranger-ping: the per-fix signal bound', () => {
   it('a strong, precise report 60 m off opens with the default ceiling; a faint one does not', async () => {
     const strong = await setup();
     await detailed(strong, 0, 0, OWN, 5, { advertised_rssi: -60 });
-    await detailed(strong, 1, 60, STRANGER, 5, { advertised_rssi: -60 }); // bound max(30, 20 + 5) = 30
+    // bound max(30, 20 + 5) = 30, plus the ±30 m of a one-fix anchor: 60
+    await detailed(strong, 1, 70, STRANGER, 5, { advertised_rssi: -60 });
     await strong.run(1);
     expect(strong.pings()).toHaveLength(1);
-    expect(strong.sent[0]!.body).toContain('60 m from its anchor, the last own fix, 1h old.');
-    expect(strong.sent[0]!.body).toContain('The bound for this fix, from its signal and accuracy, is 30 m.');
+    expect(strong.sent[0]!.body).toContain('70 m from its anchor, the last own fix, 1h old.');
+    expect(strong.sent[0]!.body).toContain('The bound for this fix, from its signal and accuracy, is 30 m; anchor ±30 m.');
 
     const faint = await setup();
     await detailed(faint, 0, 0, OWN, 5, { advertised_rssi: -60 });
-    await detailed(faint, 1, 60, STRANGER, 5, { advertised_rssi: -95 }); // bound min(75, 164.4 + 5) = 75
+    await detailed(faint, 1, 70, STRANGER, 5, { advertised_rssi: -95 }); // bound min(75, 164.4 + 5) = 75
     await faint.run(1);
     expect(faint.pings()).toHaveLength(0);
   });
@@ -840,13 +845,13 @@ describe('stranger-ping: the per-fix signal bound', () => {
     ] as const) {
       const s = await setup();
       await detailed(s, 0, 0, OWN, 5, { advertised_rssi: -60 });
-      await detailed(s, 1, 70, STRANGER, accuracy, details);
+      await detailed(s, 1, 100, STRANGER, accuracy, details); // within 75 + 30
       await s.run(1);
       expect(s.pings()).toHaveLength(0);
-      await detailed(s, 2, 80, STRANGER, accuracy, details);
+      await detailed(s, 2, 110, STRANGER, accuracy, details);
       await s.run(2);
       expect(s.pings()).toHaveLength(1);
-      expect(s.sent[0]!.body).toContain('is 75 m.');
+      expect(s.sent[0]!.body).toContain('is 75 m; anchor ±30 m.');
     }
   });
 
@@ -856,7 +861,7 @@ describe('stranger-ping: the per-fix signal bound', () => {
     await detailed(s, 1, 500, STRANGER, 5, { advertised_rssi: -60 });
     await s.run(1);
     expect(s.pings()).toHaveLength(1);
-    // 100 m off with a strong signal (bound 30): not back yet.
+    // 100 m off with a strong signal (bound 30, + 30 for the anchor): not back yet.
     await detailed(s, 2, 100, STRANGER, 5, { advertised_rssi: -60 });
     await detailed(s, 3, 20, STRANGER, 5, { advertised_rssi: -60 });
     await s.run(3);
@@ -868,9 +873,10 @@ describe('stranger-ping: the per-fix signal bound', () => {
     expect(s.pings()[0]!.closed_at).toEqual(at(5));
     expect(s.sent.at(-1)).toMatchObject({
       priority: 'notice',
-      title: 'EXAMPLE bag: reported back within 170 m of its anchor by another phone',
+      title: 'EXAMPLE bag: reported back within 200 m of its anchor by another phone',
     });
-    expect(s.sent.at(-1)!.body).toContain('The last 2 polled fixes are within 170 m of its anchor');
+    // The largest bound plus the anchor's radius: 170.25 + 30.
+    expect(s.sent.at(-1)!.body).toContain('The last 2 polled fixes are within 200 m of its anchor');
   });
 
   it('the move re-announce compares two fixes against the ceiling, not one fix’s bound', async () => {
@@ -932,10 +938,15 @@ describe('stranger-ping anchor: a moving own fix with no usable signal is left o
     expect(s.sent[0]!.body).toContain('100 m from its anchor, the last own fix,');
   });
 
-  it('with ignoreWeakOwnFixes: false the walk-away fix is in the anchor, halfway between', async () => {
+  it('with ignoreWeakOwnFixes: false the walk-away fix is in the anchor, halfway between, and widens it', async () => {
     const s = await walkedAway({ ceilingMeters: 30, ignoreWeakOwnFixes: false });
+    // The two own fixes disagree, so the anchor is only good to ±58 m: the stranger 78 m off fits.
+    expect(s.pings()).toHaveLength(0);
+    await detailed(s, 120, -100, STRANGER, { advertised_rssi: -60 });
+    await s.run(2);
     expect(s.pings()).toHaveLength(1);
-    expect(s.sent[0]!.body).toContain('78 m from its anchor, the median of the last 2 own fixes,');
+    expect(s.sent[0]!.body).toContain('158 m from its anchor, the median of the last 2 own fixes,');
+    expect(s.sent[0]!.body).toContain('anchor ±58 m.');
   });
 
   it('a strong moving own fix stays in: the owner drove off with it', async () => {
@@ -965,5 +976,68 @@ describe('stranger-ping anchor: a moving own fix with no usable signal is left o
     ]);
     // Every own fix moving and unsignaled: the anchor falls back to them as they are.
     expect(pickAnchorFixes(newestFirst.slice(0, 2), 5, WEAK).map((f) => f.id)).toEqual(['faint-passing', 'walking']);
+  });
+});
+
+describe('stranger-ping: the anchor as a circle', () => {
+  async function detailed(
+    s: Awaited<ReturnType<typeof setup>>,
+    hours: number,
+    meters: number,
+    by: string,
+    details: Record<string, unknown>,
+    accuracyMeters = 8
+  ) {
+    await s.store.insertFix(
+      s.tag.id,
+      { at: at(hours), latitude: north(meters), longitude: 0, accuracyMeters, reportedBy: by, details },
+      at(hours)
+    );
+  }
+
+  it('five tight own fixes at rest, with a coarse accuracy, give the 15 m floor', async () => {
+    const s = await setup();
+    // An owner's phone at rest repeats one position with a coarse accuracy.
+    for (let i = 0; i < 5; i++) await detailed(s, i * 0.1, i % 2, OWN, { advertised_rssi: -60 }, 150);
+    await detailed(s, 1, 40, STRANGER, { advertised_rssi: -60 }, 5); // bound 30 + 15 = 45
+    await s.run(1);
+    expect(s.pings()).toHaveLength(0);
+    await detailed(s, 2, 50, STRANGER, { advertised_rssi: -60 }, 5);
+    await s.run(2);
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('is 30 m; anchor ±15 m.');
+  });
+
+  it('a strong report taken 18 s after the phone heard it, with no speed, gets the lag allowance', async () => {
+    const lagged = (hours: number) => ({
+      advertised_rssi: -65,
+      speed: -1,
+      discovery_timestamp: at(hours).getTime() - 18_000,
+    });
+    const s = await setup({ ceilingMeters: 200 });
+    await detailed(s, 0, 0, OWN, { advertised_rssi: 0, speed: 0 });
+    // bound 40.6 + 8 + 54 = 102.6, plus the ±30 m anchor
+    await detailed(s, 1, 100, STRANGER, lagged(1));
+    await s.run(1);
+    expect(s.pings()).toHaveLength(0);
+    // The same report heard as the fix was taken: 48.6 + 30 = 78.6, so 100 m opens.
+    const prompt = await setup({ ceilingMeters: 200 });
+    await detailed(prompt, 0, 0, OWN, { advertised_rssi: 0, speed: 0 });
+    await detailed(prompt, 1, 100, STRANGER, { advertised_rssi: -65, speed: -1, discovery_timestamp: at(1).getTime() });
+    await prompt.run(1);
+    expect(prompt.pings()).toHaveLength(1);
+  });
+
+  it('with no own fix, the oldest polled fix is the anchor and its bound is the radius', async () => {
+    const s = await setup();
+    await detailed(s, 0, 0, STRANGER, { advertised_rssi: -60 }, 5); // radius 30
+    await detailed(s, 1, 50, STRANGER, { advertised_rssi: -60 }, 5); // 30 + 30 = 60
+    await s.run(1);
+    expect(s.pings()).toHaveLength(0);
+    await detailed(s, 2, 70, STRANGER, { advertised_rssi: -60 }, 5);
+    await s.run(2);
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('the oldest stored fix (no own fix on record)');
+    expect(s.sent[0]!.body).toContain('anchor ±30 m.');
   });
 });
