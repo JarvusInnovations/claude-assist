@@ -7,7 +7,7 @@ issues: []
 pr: 299
 ---
 
-# Plan: A per-fix signal bound for stranger-ping, and moving own fixes out of the anchor
+# Plan: A per-fix signal bound for stranger-ping, an anchor with a radius, and moving own fixes out of the anchor
 
 ## Scope
 
@@ -33,6 +33,15 @@ replay of real reports for a long-range tag in a parked car.
    signal reading anywhere, so an earlier own fix at 0 no longer counts as a
    "stronger" fix in the faint-after-strong test either.
 
+3. **The anchor as a circle.** The anchor becomes a point and a radius,
+   `max(15, 30 / sqrt(n), median distance of its n own fixes from the point)`,
+   and the tests compare circles: open when `distance > bound + radius`, back
+   when `distance <= bound + radius`. One own fix is fragile, and its 30 m says
+   so. The ceiling caps the bound only. The open body states `anchor ±N m`.
+4. **Report lag.** The bound gains `|fix_at - discovery_timestamp| x speed`,
+   with 3 m/s when the phone gave no speed, for a moving phone that took its
+   position some seconds after it heard the tracker.
+
 Out of scope, unchanged: the with-owner test and its `withOwnerMeters`,
 `left-zone`, `stale`, `missing`, history import, storage. No migration:
 `advertised_rssi` and `speed` are already in `details`.
@@ -54,6 +63,11 @@ Out of scope, unchanged: the with-owner test and its `withOwnerMeters`,
    body states the bound and the close message states the largest bound in the
    run.
 6. `EXAMPLE_rules.json` follows.
+7. Spec: the anchor's radius, circle-against-circle tests, the ceiling capping
+   the bound only, and the lag term.
+8. `src/bound.ts`: `lagMeters` and `anchorRadiusMeters`, with unit tests;
+   conditions carry the radius into the open and close tests and the
+   messages.
 
 ## Validation
 
@@ -75,6 +89,14 @@ Out of scope, unchanged: the with-owner test and its `withOwnerMeters`,
 - [x] Rules: `ceilingMeters` and `movingSpeed` validate in `defaults` and per
       tracker; `jitterMeters` still works per tracker and in `defaults`, and
       `ceilingMeters` wins over it at the same level.
+- [x] Radius: one own fix gives 30 m; consistent fixes shrink to the 15 m
+      floor; disagreeing fixes widen it; with no own fix the oldest fix's bound.
+      Five tight own fixes with a 150 m accuracy give the floor.
+- [x] Circle tests: open beyond bound + radius and not within it; the close
+      notice states the largest bound + radius.
+- [x] Lag: either direction, the known speed or 3 m/s; a strong report 100 m
+      off and 18 s late does not open under a 200 m ceiling, and the same report
+      with no lag does.
 - [x] Every CI step for the package passes locally: the package build, the
       server build, `type-check:axi`, `check:skills`, `bun run test`.
 
@@ -82,7 +104,7 @@ Out of scope, unchanged: the with-owner test and its `withOwnerMeters`,
 
 ### How the boxes were proven
 
-- `bun test` in `packages/trackers`: 241 pass, 26 skip (the Postgres files,
+- `bun test` in `packages/trackers`: 252 pass, 26 skip (the Postgres files,
   without `TRACKERS_TEST_DATABASE_URL`), 0 fail.
 - Bound: `src/bound.test.ts`. Weak trailing and moving: `src/weak-fix.test.ts`.
   Open, close, re-announce, anchor and `pickAnchorFixes`:
@@ -109,6 +131,24 @@ Out of scope, unchanged: the with-owner test and its `withOwnerMeters`,
 - The curve's numbers are constants in `bound.ts`. Only the ceiling and
   `movingSpeed` are settings.
 - A fix with no accuracy gets the ceiling, the same as one with no reading.
+- The anchor point stays the median of own fixes. Point estimators that fold in
+  other phones' reports, weighted by their bounds (weighted mean, geometric
+  median, Huber, trimmed, own plus strong reports only, a range-constrained
+  least squares), were compared offline against a parked tracker's known
+  position. The best one landed 7 m from it against the median's 7 to 15 m,
+  but it lets strangers' reports move the anchor, which is the wrong way round
+  for a theft alarm. The gain is inside the radius.
+- The radius does not use the own fixes' accuracy: at rest, an owner's phone
+  repeats one cached position with a 150 m accuracy while its reports land
+  within 1 to 2 m of each other. An accuracy-based radius would have blunted
+  every alarm at home by about 67 m.
+- In the replay, the known position stayed inside the circle at every one of
+  the parked tracker's 73 reports. The radius was 30 m with one own fix and
+  21 m with two. Five own fixes at home gave the 15 m floor.
+- The lag term came from a false alarm in the replay: a -65 dBm report 100 m
+  from the parked tracker, its position taken 18 s after the phone heard it.
+  With the term, every one of the 69 other-phone reports fit within its own
+  bound of the known position.
 
 ### Follow-ups
 

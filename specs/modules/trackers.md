@@ -246,7 +246,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther from the tracker's anchor (the median of its recent own fixes) than that fix's **bound** (set by its signal strength and accuracy, at most `ceilingMeters`), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within their bounds of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther from the tracker's anchor (the median of its recent own fixes) than that fix's **bound** (set by its signal strength, accuracy and report lag, at most `ceilingMeters`) plus the anchor's **radius** (how well the anchor is known), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within their bounds plus the radius of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -276,23 +276,59 @@ poll.
   tracker or in `defaults`. While it is open, an other fix farther than
   `ceilingMeters` from the fix last announced is announced again at
   `interrupt`, because the thing is moving. The body adds the distance from the
-  anchor, the bound the fix was tested against, and the anchor's age, which is
-  the age of the newest own fix it was built from.
+  anchor, the bound the fix was tested against, the anchor's radius
+  (`anchor ±N m`), and the anchor's age, which is the age of the newest own fix
+  it was built from.
+- **The anchor's radius.** The anchor is a point and a radius: how far the
+  tracker may really be from the point, given the evidence behind it. One own
+  fix is fragile, and own fixes that disagree say the point is loose, so:
+
+  ```
+  radius = max(15 m, 30 m / sqrt(n), median distance of those n own fixes from the anchor)
+  ```
+
+  where `n` is the number of own fixes the median was taken over. 30 m is what
+  one own fix is worth: the owner's phone was within Bluetooth range of the
+  tracker when it reported, and its position carries GPS scatter. More fixes
+  shrink it, down to the 15 m floor; scattered ones hold it open. The fixes'
+  own `accuracy_meters` is not used: an owner's phone at rest repeats one
+  cached position with a coarse accuracy (150 m is common) while its reports
+  land within a few meters of each other, so the accuracy says nothing about
+  the anchor. An anchor that is the oldest polled fix (no own fix on record)
+  has that fix's bound as its radius. The two constants are fixed in code, from
+  a replay of a parked tracker's reports against its known position: the true
+  spot fell inside the circle at every stage.
+
+  The tests become circle against circle: an other fix opens when
+  `distance > bound + radius`, that is, when the fix's circle and the anchor's
+  do not touch, and a fix in a close run is back when
+  `distance <= bound + radius`. `ceilingMeters` caps the bound only, not the
+  sum: the radius measures the anchor, not the report, and capping the sum
+  would let a poorly known anchor raise alarms from ordinary reports.
 - **The bound.** An other fix's position is the reporting phone's, and a phone
   hears a tracker from farther off the weaker the signal is: a long-range tag
   in a parked car is heard by phones passing up to about 140 meters away. So
   whether an other fix still fits the tracker being at its anchor is tested
-  against a bound worked out for that fix, `distance > bound` opening:
+  against a bound worked out for that fix:
 
   ```
   range(rssi) = 20 m                              rssi at or above -60
               = 20 m + 4.125 m × (-60 - rssi)     rssi between -60 and -100
               = 185 m                             rssi at or below -100
-  bound       = min(ceilingMeters, max(30 m, range(rssi) + accuracy))
+  lag         = |fix time - discovery_timestamp| × speed
+  bound       = min(ceilingMeters, max(30 m, range(rssi) + accuracy + lag))
   ```
 
   `rssi` is the fix's signal reading (see "Whose phone reported it") and
-  `accuracy` its `accuracy_meters`. A fix with no signal reading, or with no
+  `accuracy` its `accuracy_meters`. The **lag** allows for a report whose
+  position was taken some seconds before or after the phone heard the tracker
+  (`discovery_timestamp` in `details`, epoch milliseconds): a moving phone was
+  that far along by then. Reports lag by up to about 25 seconds either way.
+  `speed` is the fix's `speed` when it is 0 or more, and 3 meters per second
+  when the phone did not say (a negative or missing speed). No
+  `discovery_timestamp` means no lag. In the replay a strong report (-65 dBm)
+  landed 100 m from a parked car, 18 seconds after the phone heard it with no
+  speed given: without the lag it was a false alarm. A fix with no signal reading, or with no
   accuracy, has the bound `ceilingMeters`: nothing says the phone was close.
   The 30 m floor keeps a strong, precise fix from opening on the scatter of
   GPS alone, and `ceilingMeters` (default 75, a number above 0) is the most any
@@ -311,8 +347,8 @@ poll.
   would stay open until an own phone next heard the tracker, however many other
   phones reported it back at its anchor in between. It closes when the newest
   `closeFixes` fixes stored by the poll (default 2, a whole number of at least
-  1, set per tracker or in `defaults`) are each within their own bound of the
-  current anchor, each has a reporter, and the newest of them is an other fix.
+  1, set per tracker or in `defaults`) are each within their own bound plus the
+  radius of the current anchor, each has a reporter, and the newest of them is an other fix.
   An own fix in that run counts as within. History fixes are skipped:
   they neither count toward the run nor break it. Requiring more than one fix
   keeps a single report near the anchor from closing an alarm the next report
@@ -321,8 +357,9 @@ poll.
   closed by the next poll once its newest fixes qualify. The close is an
   ordinary close: one `notice` if the open had been announced, saying that
   another phone reported it back near its anchor, and stating the largest bound
-  among the other fixes in the run as the distance it is back within. After it
-  closes, a later other fix beyond its bound opens a new one as usual.
+  plus radius among the other fixes in the run as the distance it is back
+  within. After it closes, a later other fix beyond its bound plus the radius
+  opens a new one as usual.
 - **With the owner.** When the owner carries a tracker somewhere new and the
   owner's phone has not reported it for a while, a stranger's phone can report
   it at the new place, beside the owner. So before `stranger-ping` opens on an
