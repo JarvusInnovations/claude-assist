@@ -276,8 +276,9 @@ poll.
   tracker or in `defaults`. While it is open, an other fix farther than
   `ceilingMeters` from the fix last announced is announced again at
   `interrupt`, because the thing is moving. The body adds the distance from the
-  anchor, the bound the fix was tested against, the anchor's radius
-  (`anchor ±N m`), and the anchor's age, which is the age of the newest own fix
+  anchor (from the fix's tested point), the bound the fix was tested against,
+  how far the fix was moved for the phone's motion when it was, the anchor's
+  radius (`anchor ±N m`), and the anchor's age, which is the age of the newest own fix
   it was built from.
 - **The anchor's radius.** The anchor is a point and a radius: how far the
   tracker may really be from the point, given the evidence behind it. One own
@@ -302,41 +303,75 @@ poll.
   The tests become circle against circle: an other fix opens when
   `distance > bound + radius`, that is, when the fix's circle and the anchor's
   do not touch, and a fix in a close run is back when
-  `distance <= bound + radius`. `ceilingMeters` caps the bound only, not the
-  sum: the radius measures the anchor, not the report, and capping the sum
-  would let a poorly known anchor raise alarms from ordinary reports.
+  `distance <= bound + radius`, where `distance` is from the fix's tested
+  point (moved for the phone's motion, see "The bound"). `ceilingMeters` caps
+  only the signal part of the bound: the radius measures the anchor and the
+  motion part the phone's travel, not how far it can hear.
 - **The bound.** An other fix's position is the reporting phone's, and a phone
   hears a tracker from farther off the weaker the signal is: a long-range tag
   in a parked car is heard by phones passing up to about 140 meters away. So
   whether an other fix still fits the tracker being at its anchor is tested
-  against a bound worked out for that fix:
+  against a bound worked out for that fix, in two parts: how far the phone can
+  have been from the tracker when it heard it (the **signal** part), and how
+  far the phone moved between hearing it and taking the position the fix
+  carries (the **motion** part).
 
   ```
   range(rssi) = 20 m                              rssi at or above -60
               = 20 m + 4.125 m × (-60 - rssi)     rssi between -60 and -100
               = 185 m                             rssi at or below -100
-  lag         = |fix time - discovery_timestamp| × speed
-  bound       = min(ceilingMeters, max(30 m, range(rssi) + accuracy + lag))
+  signal      = min(ceilingMeters, max(30 m, range(rssi) + accuracy))
+  bound       = signal + motion
   ```
 
   `rssi` is the fix's signal reading (see "Whose phone reported it") and
-  `accuracy` its `accuracy_meters`. The **lag** allows for a report whose
-  position was taken some seconds before or after the phone heard the tracker
-  (`discovery_timestamp` in `details`, epoch milliseconds): a moving phone was
-  that far along by then. Reports lag by up to about 25 seconds either way.
-  `speed` is the fix's `speed` when it is 0 or more, and 3 meters per second
-  when the phone did not say (a negative or missing speed). No
-  `discovery_timestamp` means no lag. In the replay a strong report (-65 dBm)
-  landed 100 m from a parked car, 18 seconds after the phone heard it with no
-  speed given: without the lag it was a false alarm. A fix with no signal reading, or with no
-  accuracy, has the bound `ceilingMeters`: nothing says the phone was close.
-  The 30 m floor keeps a strong, precise fix from opening on the scatter of
-  GPS alone, and `ceilingMeters` (default 75, a number above 0) is the most any
-  fix is allowed, so a tracker whose owner wants a tighter or looser alarm sets
-  it: a parked car heard from the street wants a larger one. When
-  `ceilingMeters` is below 30 it is the bound for every fix. The curve's
-  numbers are fixed in code, from a replay of real street reports; only the
-  ceiling is a setting.
+  `accuracy` its `accuracy_meters`. A fix with no signal reading, or with no
+  accuracy, has `ceilingMeters` as its signal part: nothing says the phone was
+  close. The 30 m floor keeps a strong, precise fix from opening on the scatter
+  of GPS alone. `ceilingMeters` (default 75, a number above 0) is the farthest
+  a phone can hear this tracker, so it caps the signal part only: a tracker
+  whose owner wants a tighter or looser alarm sets it, and a long-range tag in
+  a parked car heard from the street wants a larger one. When `ceilingMeters`
+  is below 30 it is the signal part for every fix. The curve's numbers are
+  fixed in code, from a replay of real street reports; only the ceiling is a
+  setting.
+
+  **The motion part.** The phone hears the tracker at `discovery_timestamp`
+  (in `details`, epoch milliseconds) and takes its position at the fix time;
+  the two are up to about 25 seconds apart, either way round. A phone moving
+  in a car covers a hundred meters in that time. `lag = discovery_timestamp -
+  fix time`, in seconds, positive when the phone heard the tracker after it
+  took its position.
+  - **The fix carries a speed and a course** (`speed` and `course` in
+    `details`, each 0 or more; a negative value means the phone did not know):
+    the module moves the fix's position to where the phone was when it heard
+    the tracker, `speed × lag` meters along `course` (degrees clockwise from
+    north; a negative lag moves it back). That moved point is what is tested
+    against the anchor, and the motion part is only what is left uncertain
+    about the move:
+
+    ```
+    displacement = speed × |lag|
+    motion       = hypot(speedAccuracy × |lag|, displacement × courseAccuracy in radians)
+    ```
+
+    `speedAccuracy` and `courseAccuracy` are `speed_accuracy` and
+    `course_accuracy` in `details` when 0 or more; when the phone did not give
+    one, that term is a quarter of the displacement.
+  - **Otherwise**, where the phone was is unknown, so the fix stays where it is
+    reported and the motion part is the whole of how far the phone could have
+    gone: `|lag| × speed`, with 3 meters per second when the phone gave no
+    speed. No `discovery_timestamp` means a motion part of 0.
+
+  The motion part is added after the ceiling, never cut by it: a report taken
+  from a moving phone is not heard from any farther away. In a replay against
+  a parked car's known position, moving the 17 reports that had a speed and a
+  course brought their median distance from the car from 72 m to 54 m and the
+  worst from 181 m to 110 m. Of the 7 that moved 50 m or more, 6 came
+  closer, and moving the other way made them worse. A report 181 m off, taken
+  15 seconds before the phone heard the car at 7 m/s, came out 91 m off; under
+  the old rule, with the motion inside the ceiling, it raised a false alarm at
+  a 150 m ceiling.
 - **`jitterMeters`** is the old name of `ceilingMeters`, from when the test was
   one flat distance. It is still read, so an existing rules file keeps working:
   per tracker, `ceilingMeters` wins over `jitterMeters` in the same entry, and
