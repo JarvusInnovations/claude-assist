@@ -684,7 +684,8 @@ at a time and the scatter is the information.
     travel at the middle of each segment long enough on screen to hold one, a
     line that widens toward the newest point, and an arrow at N rotated to the
     heading;
-  - a pill beside the arrow with the speed in miles per hour, rounded to a
+  - a pill just above the arrow (clear of the everything map's name label to
+    its right) with the speed in miles per hour, rounded to a
     whole number ("23 mph"), light text on a dark fill.
 
   **Each segment ages on its own.** A segment is as old as the older of its two
@@ -695,8 +696,10 @@ at a time and the scatter is the information.
   redrawn on a timer (every 15 seconds), so the trail keeps fading while the
   page is open, between fetches. The screen refetches the motion route every
   minute; the moving decision and the speed are the server's as of that fetch.
-  A tracker that is not moving draws no trail, no arrow and no pill. The trail
-  does not move the map's view: the view still fits the fixes and estimates.
+  A tracker that is not moving draws no trail, no arrow and no pill. The view
+  widens to take in a trail when the trail first appears (the page opens, a
+  tracker starts moving, or the fixes refit the view), and never on a redraw or
+  a refetch, so a map the user has panned stays where it was put.
 - It reads only the routes above. It works on a phone screen.
 - Street tiles come from a public tile server, named in config with its
   attribution (`TRACKERS_MAP_TILE_URL`, `TRACKERS_MAP_TILE_ATTRIBUTION`), and
