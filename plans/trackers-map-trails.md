@@ -42,7 +42,8 @@ rides the existing `(tracker_id, fix_at)` unique index.
    (`ceilingFor`, `weakFixSettings`).
 5. Admin: types and API client; `lib/trackers-trail.ts` (segment opacity,
    segments, mph, pill text); `TrackerMap` takes `trails` and `now` and draws
-   them in their own layer group without refitting the view; the page fetches
+   them in their own layer group, refitting the view only when a trail
+   first appears; the page fetches
    motion every minute and ticks a clock every 15 seconds.
 
 ## Validation
@@ -63,7 +64,8 @@ rides the existing `(tracker_id, fix_at)` unique index.
       trackers with none.
 - [ ] Store: `recentFixes` in the memory store (unit) and Postgres
       (integration, against a throwaway container).
-- [ ] Every CI step passes locally, plus the admin type-check and build.
+- [ ] Every CI step passes locally, and the admin build; the admin
+      type-check adds no error of its own (it has errors on `main` already).
 - [ ] Visual QA in a headless browser against synthetic data: a moving and a
       stationary tracker, screenshots taken.
 
