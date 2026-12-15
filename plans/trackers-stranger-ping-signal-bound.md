@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-weak-trailing-own-fix, trackers-stranger-ping-with-owner]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 299
 ---
 
 # Plan: A per-fix signal bound for stranger-ping, and moving own fixes out of the anchor
@@ -56,23 +57,59 @@ Out of scope, unchanged: the with-owner test and its `withOwnerMeters`,
 
 ## Validation
 
-- [ ] `bun test` in `packages/trackers` passes with no live database and no
+- [x] `bun test` in `packages/trackers` passes with no live database and no
       network.
-- [ ] Bound: the curve's end points and slope, clamping to the floor and the
+- [x] Bound: the curve's end points and slope, clamping to the floor and the
       ceiling, a ceiling under the floor, no reading (missing, 0, positive,
       non-number) or no accuracy giving the ceiling.
-- [ ] Anchor: an own fix with a reading of 0 and a walking speed, taken after a
+- [x] Anchor: an own fix with a reading of 0 and a walking speed, taken after a
       good own fix, stays out of the anchor and a stranger beside the good fix
       opens nothing; with `ignoreWeakOwnFixes: false` it is in. A weak moving
       own fix stays out too; a strong moving one and a still one with no reading
       stay in.
-- [ ] Open: a strong, precise other fix 60 m off opens with the default
+- [x] Open: a strong, precise other fix 60 m off opens with the default
       ceiling; a weak one 60 m off does not; a fix with no reading uses the
       ceiling.
-- [ ] Close: the run is tested against each fix's own bound, and the notice
+- [x] Close: the run is tested against each fix's own bound, and the notice
       states the largest one.
-- [ ] Rules: `ceilingMeters` and `movingSpeed` validate in `defaults` and per
+- [x] Rules: `ceilingMeters` and `movingSpeed` validate in `defaults` and per
       tracker; `jitterMeters` still works per tracker and in `defaults`, and
       `ceilingMeters` wins over it at the same level.
-- [ ] Every CI step for the package passes locally: the package build, the
+- [x] Every CI step for the package passes locally: the package build, the
       server build, `type-check:axi`, `check:skills`, `bun run test`.
+
+## Notes
+
+### How the boxes were proven
+
+- `bun test` in `packages/trackers`: 241 pass, 26 skip (the Postgres files,
+  without `TRACKERS_TEST_DATABASE_URL`), 0 fail.
+- Bound: `src/bound.test.ts`. Weak trailing and moving: `src/weak-fix.test.ts`.
+  Open, close, re-announce, anchor and `pickAnchorFixes`:
+  `src/stranger-ping.test.ts`. Settings and the alias: `src/rules.test.ts`.
+- CI steps, one at a time: every package build in CI order through the server
+  build, `type-check:axi`, `check:skills`, and `bun run test` from the root,
+  every package 0 fail.
+
+### Decisions
+
+- `ceilingMeters` replaces `jitterMeters` in `RulesDefaults`. The parser reads
+  `defaults.jitterMeters` into it when `ceilingMeters` is absent. A tracker
+  entry keeps both optional keys, and `ceilingFor(entry, defaults)` resolves
+  them: the entry's `ceilingMeters`, then the entry's `jitterMeters`, then the
+  defaults. `jitterMeters` keeps its old validation (0 or more) so an existing
+  file still parses. `ceilingMeters` must be above 0.
+- The re-announce stays a flat comparison against the ceiling, so a strong
+  report a little way from the last one does not interrupt again.
+- A moving own fix with a weak reading, not only one with no reading, is weak
+  trailing. A replay showed a faint own report from a phone passing at walking
+  pace keeping a parked tag's anchor off by about as much as the walk-away fix
+  did. With only the no-reading case, the replay's anchor stayed wrong and the
+  bound opened more alarms than the flat distance did.
+- The curve's numbers are constants in `bound.ts`. Only the ceiling and
+  `movingSpeed` are settings.
+- A fix with no accuracy gets the ceiling, the same as one with no reading.
+
+### Follow-ups
+
+- None.
