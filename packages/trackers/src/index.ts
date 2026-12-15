@@ -344,8 +344,12 @@ export { estimateLocation, weightedGeometricMedian, fixWeight, EPISODE_CAP, type
 export { classifyReporter, ownReporterIndex } from './reporters.js';
 export {
   fixBoundMeters,
+  fixReach,
+  signalBoundMeters,
   signalRangeMeters,
   lagMeters,
+  lagSeconds,
+  MOVE_ERROR_SHARE,
   anchorRadiusMeters,
   ceilingFor,
   BOUND_FLOOR_METERS,
@@ -353,6 +357,8 @@ export {
   OWN_FIX_RADIUS_METERS,
   UNKNOWN_SPEED_MPS,
   type BoundFix,
+  type ReachFix,
+  type FixReach,
 } from './bound.js';
 export {
   isWeakTrailingOwnFix,

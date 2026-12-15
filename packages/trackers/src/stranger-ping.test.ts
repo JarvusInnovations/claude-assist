@@ -608,7 +608,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     const anchor = { latitude: 0, longitude: 0 };
     const f = (meters: number, by: string | null) => ({ latitude: north(meters), longitude: 0, reported_by: by }) as FixRow;
     const classOf = (x: FixRow) => (x.reported_by === OWN ? 'own' : x.reported_by === null ? 'unknown' : 'other');
-    const flat = (m: number) => () => m;
+    const flat = (m: number) => (x: FixRow) => ({ point: x, meters: m });
     expect(isBackAtAnchor([f(10, STRANGER), f(900, OWN)], classOf, anchor, flat(75), 2)).toBe(true);
     expect(isBackAtAnchor([f(900, OWN), f(10, STRANGER)], classOf, anchor, flat(75), 2)).toBe(false); // newest must be other
     expect(isBackAtAnchor([f(10, STRANGER)], classOf, anchor, flat(75), 2)).toBe(false); // too few
@@ -624,7 +624,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     const f = (meters: number, bound: number) =>
       ({ latitude: north(meters), longitude: 0, reported_by: STRANGER, accuracy_meters: bound }) as FixRow;
     const classOf = () => 'other' as const;
-    const boundOf = (x: FixRow) => x.accuracy_meters!;
+    const boundOf = (x: FixRow) => ({ point: x, meters: x.accuracy_meters! });
     expect(isBackAtAnchor([f(100, 150), f(40, 50)], classOf, anchor, boundOf, 2)).toBe(true);
     expect(isBackAtAnchor([f(100, 50), f(40, 150)], classOf, anchor, boundOf, 2)).toBe(false);
   });
@@ -807,7 +807,7 @@ describe('stranger-ping: the per-fix signal bound', () => {
     await strong.run(1);
     expect(strong.pings()).toHaveLength(1);
     expect(strong.sent[0]!.body).toContain('70 m from its anchor, the last own fix, 1h old.');
-    expect(strong.sent[0]!.body).toContain('The bound for this fix, from its signal and accuracy, is 30 m; anchor ±30 m.');
+    expect(strong.sent[0]!.body).toContain("The bound for this fix, from its signal, accuracy and the phone's motion, is 30 m; anchor ±30 m.");
 
     const faint = await setup();
     await detailed(faint, 0, 0, OWN, 5, { advertised_rssi: -60 });
@@ -1039,5 +1039,81 @@ describe('stranger-ping: the anchor as a circle', () => {
     expect(s.pings()).toHaveLength(1);
     expect(s.sent[0]!.body).toContain('the oldest stored fix (no own fix on record)');
     expect(s.sent[0]!.body).toContain('anchor ±30 m.');
+  });
+});
+
+describe('stranger-ping: the reporting phone\u2019s motion', () => {
+  /** A stranger fix `meters` north, from a phone moving `speed` m/s on `course`, heard `lag` s after its position. */
+  async function movingFix(
+    s: Awaited<ReturnType<typeof setup>>,
+    hours: number,
+    meters: number,
+    speed: number,
+    course: number,
+    lag: number
+  ) {
+    await s.store.insertFix(
+      s.tag.id,
+      {
+        at: at(hours),
+        latitude: north(meters),
+        longitude: 0,
+        accuracyMeters: 4,
+        reportedBy: STRANGER,
+        details: {
+          advertised_rssi: -88,
+          speed,
+          course,
+          speed_accuracy: 0.5,
+          course_accuracy: 3,
+          discovery_timestamp: at(hours).getTime() + lag * 1000,
+        },
+      },
+      at(hours)
+    );
+  }
+
+  it('a report taken before a passing car heard the tracker is tested where the phone was when it heard it', async () => {
+    // Reported 180 m south, heading north at 7 m/s, heard 15 s later: 75 m south when it heard it.
+    const s = await setup({ ceilingMeters: 100 });
+    await s.fix(0, 0, OWN);
+    await movingFix(s, 1, -180, 7, 0, 15);
+    await s.run(1);
+    expect(s.pings()).toHaveLength(0);
+
+    // The same report heading south: it was 285 m south when it heard it.
+    const away = await setup({ ceilingMeters: 100 });
+    await away.fix(0, 0, OWN);
+    await movingFix(away, 1, -180, 7, 180, 15);
+    await away.run(1);
+    expect(away.pings()).toHaveLength(1);
+    expect(away.sent[0]!.body).toContain('285 m from its anchor');
+    expect(away.sent[0]!.body).toContain(
+      "The fix was moved 105 m along the reporting phone's course, to where it was when it heard the tracker."
+    );
+  });
+
+  it('with no course the whole lag is allowed, after the ceiling', async () => {
+    // 150 m off, 7 m/s for 15 s with no course: 100 + 105 + 30 = 235 m of reach.
+    const s = await setup({ ceilingMeters: 100 });
+    await s.fix(0, 0, OWN);
+    await movingFix(s, 1, 200, 7, -1, 15);
+    await s.run(1);
+    expect(s.pings()).toHaveLength(0);
+    await movingFix(s, 2, 250, 7, -1, 15);
+    await s.run(2);
+    expect(s.pings()).toHaveLength(1);
+  });
+
+  it('closing tests each fix from its moved point', async () => {
+    const s = await setup({ ceilingMeters: 60, closeFixes: 1 });
+    await s.fix(0, 0, OWN);
+    await s.fix(1, 500, STRANGER);
+    await s.run(1);
+    expect(s.pings()).toHaveLength(1);
+    // Reported 150 m north heading south at 10 m/s, heard 12 s later: 30 m north.
+    await movingFix(s, 2, 150, 10, 180, 12);
+    await s.run(2);
+    expect(s.pings()[0]!.closed_at).toEqual(at(2));
   });
 });
