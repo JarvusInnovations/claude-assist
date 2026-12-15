@@ -8,6 +8,7 @@ import { ConditionEngine, message, type AlertSink } from './conditions.js';
 import { MemoryTrackerStore } from './memory-store.js';
 import { formatAge, haversineMeters, isStale, matchRule, zoneVerdict } from './rules.js';
 import { RulesFile, RulesFileError, parseRules } from './rules-file.js';
+import { ceilingFor } from './bound.js';
 import type { Rules } from './types.js';
 
 const log = {
@@ -155,7 +156,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, jitterMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5, withOwnerAsk: true } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, ceilingMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5, withOwnerAsk: true } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -346,8 +347,9 @@ describe('rules file', () => {
       weakRssi: -88,
       weakDropDb: 10,
       weakWindowMinutes: 30,
+      movingSpeed: 1,
     });
-    const set = { ignoreWeakOwnFixes: false, weakRssi: -90.5, weakDropDb: 6, weakWindowMinutes: 0.5 };
+    const set = { ignoreWeakOwnFixes: false, weakRssi: -90.5, weakDropDb: 6, weakWindowMinutes: 0.5, movingSpeed: 2.5 };
     expect(parseRules({ defaults: set }).defaults).toMatchObject(set);
     expect(parseRules({ trackers: [{ match: { name: 'x' }, ...set }] }).trackers[0]).toMatchObject(set);
     const bare = parseRules({ trackers: [{ match: { name: 'x' } }] }).trackers[0]!;
@@ -355,6 +357,7 @@ describe('rules file', () => {
     expect(bare.weakRssi).toBeUndefined();
     expect(bare.weakDropDb).toBeUndefined();
     expect(bare.weakWindowMinutes).toBeUndefined();
+    expect(bare.movingSpeed).toBeUndefined();
   });
 
   it('the weak trailing settings reject the wrong sign, zero, non-numbers and non-booleans', () => {
@@ -363,6 +366,7 @@ describe('rules file', () => {
       weakRssi: [0, 1, 88, ...notNumbers],
       weakDropDb: [0, -1, -10, ...notNumbers],
       weakWindowMinutes: [0, -1, -30, ...notNumbers],
+      movingSpeed: [0, -1, ...notNumbers],
       ignoreWeakOwnFixes: [0, 1, 'true', null, [true], {}],
     };
     for (const [key, values] of Object.entries(bad)) {
@@ -376,12 +380,12 @@ describe('rules file', () => {
   it('parses the shipped example', async () => {
     const example = await Bun.file(join(import.meta.dir, '..', 'EXAMPLE_rules.json')).json();
     const r = parseRules(example);
-    expect(r.trackers).toHaveLength(4);
+    expect(r.trackers).toHaveLength(5);
     expect(r.defaults).toEqual({
       remindHours: 24,
       defaultAccuracyMeters: 150,
       staleHours: 24,
-      jitterMeters: 75,
+      ceilingMeters: 75,
       anchorFixes: 5,
       closeFixes: 2,
       clusterMeters: 150,
@@ -390,6 +394,7 @@ describe('rules file', () => {
       weakRssi: -88,
       weakDropDb: 10,
       weakWindowMinutes: 30,
+      movingSpeed: 1,
       withOwner: true,
       withOwnerMeters: 75,
       withOwnerMinutes: 15,
@@ -397,9 +402,39 @@ describe('rules file', () => {
       withOwnerHoldMinutes: 5,
       withOwnerAsk: true,
     });
-    expect(r.trackers[1]).toMatchObject({ jitterMeters: 40 });
-    expect(r.trackers[2]).toMatchObject({ strangerPing: false });
-    expect(r.trackers[3]).toMatchObject({ missing: true });
+    expect(r.trackers[1]).toMatchObject({ ceilingMeters: 40 });
+    expect(r.trackers[2]).toMatchObject({ ceilingMeters: 200 });
+    expect(r.trackers[3]).toMatchObject({ strangerPing: false });
+    expect(r.trackers[4]).toMatchObject({ missing: true });
+  });
+
+  it('ceilingMeters defaults to 75 and is set in defaults or per tracker; jitterMeters is its old name', () => {
+    expect(parseRules({}).defaults.ceilingMeters).toBe(75);
+    expect(parseRules({ defaults: { ceilingMeters: 120 } }).defaults.ceilingMeters).toBe(120);
+    // The old name in defaults still sets the ceiling; the new name wins when both are there.
+    expect(parseRules({ defaults: { jitterMeters: 200 } }).defaults.ceilingMeters).toBe(200);
+    expect(parseRules({ defaults: { jitterMeters: 200, ceilingMeters: 90 } }).defaults.ceilingMeters).toBe(90);
+    expect(parseRules({ defaults: { jitterMeters: 200 } }).defaults).not.toHaveProperty('jitterMeters');
+    const r = parseRules({
+      trackers: [
+        { match: { name: 'a' }, ceilingMeters: 150 },
+        { match: { name: 'b' }, jitterMeters: 200 },
+        { match: { name: 'c' }, jitterMeters: 200, ceilingMeters: 60 },
+        { match: { name: 'd' } },
+      ],
+      defaults: { ceilingMeters: 80 },
+    });
+    expect(r.trackers.map((t) => ceilingFor(t, r.defaults))).toEqual([150, 200, 60, 80]);
+    // An entry's old name wins over the defaults' new name: the entry is more specific.
+    expect(ceilingFor({ jitterMeters: 40 }, { ceilingMeters: 300 })).toBe(40);
+    expect(ceilingFor(null, { ceilingMeters: 75 })).toBe(75);
+    for (const value of [0, -1, '75', null, true, Number.NaN]) {
+      expect(() => parseRules({ defaults: { ceilingMeters: value } })).toThrow(RulesFileError);
+      expect(() => parseRules({ trackers: [{ match: { name: 'x' }, ceilingMeters: value }] })).toThrow(RulesFileError);
+    }
+    // jitterMeters is validated as it always was, so an existing file still parses.
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, jitterMeters: 0 }] }).trackers[0]!.jitterMeters).toBe(0);
+    expect(() => parseRules({ trackers: [{ match: { name: 'x' }, jitterMeters: -1 }] })).toThrow(RulesFileError);
   });
 
   it('reloads on mtime change, keeps the last good rules on a bad file, and reports once', async () => {

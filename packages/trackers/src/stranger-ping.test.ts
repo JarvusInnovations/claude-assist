@@ -56,7 +56,7 @@ async function setup(entry: Partial<TrackerRuleEntry> = {}, defaults: Record<str
 }
 
 describe('stranger-ping', () => {
-  it('opens on an other fix beyond jitterMeters from the newest own fix, not within it', async () => {
+  it('opens on an other fix with no signal reading beyond the ceiling from the newest own fix, not within it', async () => {
     const { sent, fix, run, pings } = await setup();
     await fix(0, 0, OWN);
     await run(0);
@@ -112,7 +112,7 @@ describe('stranger-ping', () => {
     expect(store.conditions.filter((c) => !c.closed_at)).toHaveLength(0);
   });
 
-  it('re-announces at interrupt only when a later other fix is beyond jitterMeters from the one last announced', async () => {
+  it('re-announces at interrupt only when a later other fix is beyond ceilingMeters from the one last announced', async () => {
     const { sent, fix, run } = await setup();
     await fix(0, 0, OWN);
     await fix(1, 500, STRANGER);
@@ -139,7 +139,21 @@ describe('stranger-ping', () => {
     expect(sent.filter((s) => s.priority === 'interrupt')).toHaveLength(2);
   });
 
-  it('jitterMeters is set per tracker or in defaults', async () => {
+  it('ceilingMeters is set per tracker or in defaults', async () => {
+    const perTracker = await setup({ ceilingMeters: 200 });
+    await perTracker.fix(0, 0, OWN);
+    await perTracker.fix(1, 150, STRANGER);
+    await perTracker.run(1);
+    expect(perTracker.pings()).toHaveLength(0);
+
+    const viaDefaults = await setup({}, { ceilingMeters: 20 });
+    await viaDefaults.fix(0, 0, OWN);
+    await viaDefaults.fix(1, 30, STRANGER);
+    await viaDefaults.run(1);
+    expect(viaDefaults.pings()).toHaveLength(1);
+  });
+
+  it('jitterMeters, the old name, still sets the ceiling per tracker or in defaults', async () => {
     const perTracker = await setup({ jitterMeters: 200 });
     await perTracker.fix(0, 0, OWN);
     await perTracker.fix(1, 150, STRANGER);
@@ -337,7 +351,7 @@ describe('stranger-ping anchor: weak trailing own fixes are left out', () => {
 });
 
 describe('pickAnchorFixes', () => {
-  const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30 };
+  const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1 };
   const row = (id: string, minutes: number, rssi: number | null) =>
     ({
       id,
@@ -460,7 +474,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     return s;
   }
 
-  it('two other fixes in a row within jitterMeters of the anchor close it, with one notice', async () => {
+  it('two other fixes in a row within their bounds of the anchor close it, with one notice', async () => {
     const { sent, fix, run, pings } = await opened();
     await fix(2, 20, STRANGER);
     await run(2);
@@ -575,7 +589,7 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     });
   });
 
-  it('jitterMeters is the distance test for closing too', async () => {
+  it('the ceiling is the distance test for closing a fix with no signal reading', async () => {
     const { fix, run, pings } = await opened({ jitterMeters: 40 });
     await fix(2, 50, STRANGER);
     await fix(3, 30, STRANGER);
@@ -590,14 +604,25 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     const anchor = { latitude: 0, longitude: 0 };
     const f = (meters: number, by: string | null) => ({ latitude: north(meters), longitude: 0, reported_by: by }) as FixRow;
     const classOf = (x: FixRow) => (x.reported_by === OWN ? 'own' : x.reported_by === null ? 'unknown' : 'other');
-    expect(isBackAtAnchor([f(10, STRANGER), f(900, OWN)], classOf, anchor, 75, 2)).toBe(true);
-    expect(isBackAtAnchor([f(900, OWN), f(10, STRANGER)], classOf, anchor, 75, 2)).toBe(false); // newest must be other
-    expect(isBackAtAnchor([f(10, STRANGER)], classOf, anchor, 75, 2)).toBe(false); // too few
-    expect(isBackAtAnchor([f(10, STRANGER), f(10, null)], classOf, anchor, 75, 2)).toBe(false);
+    const flat = (m: number) => () => m;
+    expect(isBackAtAnchor([f(10, STRANGER), f(900, OWN)], classOf, anchor, flat(75), 2)).toBe(true);
+    expect(isBackAtAnchor([f(900, OWN), f(10, STRANGER)], classOf, anchor, flat(75), 2)).toBe(false); // newest must be other
+    expect(isBackAtAnchor([f(10, STRANGER)], classOf, anchor, flat(75), 2)).toBe(false); // too few
+    expect(isBackAtAnchor([f(10, STRANGER), f(10, null)], classOf, anchor, flat(75), 2)).toBe(false);
     const edge = f(74, STRANGER);
     const exact = haversineMeters(edge, anchor);
-    expect(isBackAtAnchor([edge], classOf, anchor, exact, 1)).toBe(true); // at jitterMeters is within
-    expect(isBackAtAnchor([edge], classOf, anchor, exact - 0.01, 1)).toBe(false);
+    expect(isBackAtAnchor([edge], classOf, anchor, flat(exact), 1)).toBe(true); // at the bound is within
+    expect(isBackAtAnchor([edge], classOf, anchor, flat(exact - 0.01), 1)).toBe(false);
+  });
+
+  it('isBackAtAnchor tests each fix against its own bound', () => {
+    const anchor = { latitude: 0, longitude: 0 };
+    const f = (meters: number, bound: number) =>
+      ({ latitude: north(meters), longitude: 0, reported_by: STRANGER, accuracy_meters: bound }) as FixRow;
+    const classOf = () => 'other' as const;
+    const boundOf = (x: FixRow) => x.accuracy_meters!;
+    expect(isBackAtAnchor([f(100, 150), f(40, 50)], classOf, anchor, boundOf, 2)).toBe(true);
+    expect(isBackAtAnchor([f(100, 50), f(40, 150)], classOf, anchor, boundOf, 2)).toBe(false);
   });
 
   it('a condition already open when the rule first runs closes on the first poll, with no new fix', async () => {
@@ -750,5 +775,195 @@ describe('missing', () => {
     await run(1, parseRules({ trackers: [{ match: { name: 'EXAMPLE bag' }, staleHours: 10_000 }] }));
     expect(store.conditions.find((c) => c.rule === 'missing')!.closed_at).toEqual(at(1));
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('stranger-ping: the per-fix signal bound', () => {
+  /** A fix `meters` north of 0,0 with an accuracy and the given details. */
+  async function detailed(
+    s: Awaited<ReturnType<typeof setup>>,
+    hours: number,
+    meters: number,
+    by: string | null,
+    accuracyMeters: number | null,
+    details: Record<string, unknown>
+  ) {
+    await s.store.insertFix(
+      s.tag.id,
+      { at: at(hours), latitude: north(meters), longitude: 0, accuracyMeters, reportedBy: by, details },
+      at(hours)
+    );
+  }
+
+  it('a strong, precise report 60 m off opens with the default ceiling; a faint one does not', async () => {
+    const strong = await setup();
+    await detailed(strong, 0, 0, OWN, 5, { advertised_rssi: -60 });
+    await detailed(strong, 1, 60, STRANGER, 5, { advertised_rssi: -60 }); // bound max(30, 20 + 5) = 30
+    await strong.run(1);
+    expect(strong.pings()).toHaveLength(1);
+    expect(strong.sent[0]!.body).toContain('60 m from its anchor, the last own fix, 1h old.');
+    expect(strong.sent[0]!.body).toContain('The bound for this fix, from its signal and accuracy, is 30 m.');
+
+    const faint = await setup();
+    await detailed(faint, 0, 0, OWN, 5, { advertised_rssi: -60 });
+    await detailed(faint, 1, 60, STRANGER, 5, { advertised_rssi: -95 }); // bound min(75, 164.4 + 5) = 75
+    await faint.run(1);
+    expect(faint.pings()).toHaveLength(0);
+  });
+
+  it('a long-range tag parked on a street: faint reports from passing phones stay under a 200 m ceiling', async () => {
+    const s = await setup({ ceilingMeters: 200 });
+    await detailed(s, 0, 0, OWN, 5, { advertised_rssi: -60 });
+    // Passing phones up to about 140 m away, each faint, each with a small accuracy.
+    const reports: [number, number][] = [
+      [140, -100],
+      [-120, -97],
+      [90, -90],
+      [-60, -84],
+    ];
+    for (const [i, [meters, rssi]] of reports.entries()) {
+      await detailed(s, 1 + i, meters, STRANGER, 8, { advertised_rssi: rssi });
+      await s.run(1 + i);
+    }
+    expect(s.pings()).toHaveLength(0);
+    // A strong report from right beside the car, 150 m from where it was left: it moved.
+    await detailed(s, 6, 150, STRANGER, 5, { advertised_rssi: -65 }); // bound 40.6 + 5
+    await s.run(6);
+    expect(s.pings()).toHaveLength(1);
+  });
+
+  it('a fix with no signal reading or no accuracy is tested against the ceiling', async () => {
+    for (const [details, accuracy] of [
+      [{ advertised_rssi: 0 }, 5],
+      [{}, 5],
+      [{ advertised_rssi: -60 }, null],
+    ] as const) {
+      const s = await setup();
+      await detailed(s, 0, 0, OWN, 5, { advertised_rssi: -60 });
+      await detailed(s, 1, 70, STRANGER, accuracy, details);
+      await s.run(1);
+      expect(s.pings()).toHaveLength(0);
+      await detailed(s, 2, 80, STRANGER, accuracy, details);
+      await s.run(2);
+      expect(s.pings()).toHaveLength(1);
+      expect(s.sent[0]!.body).toContain('is 75 m.');
+    }
+  });
+
+  it('closing tests each fix against its own bound, and the notice states the largest', async () => {
+    const s = await setup({ ceilingMeters: 200 });
+    await detailed(s, 0, 0, OWN, 5, { advertised_rssi: -60 });
+    await detailed(s, 1, 500, STRANGER, 5, { advertised_rssi: -60 });
+    await s.run(1);
+    expect(s.pings()).toHaveLength(1);
+    // 100 m off with a strong signal (bound 30): not back yet.
+    await detailed(s, 2, 100, STRANGER, 5, { advertised_rssi: -60 });
+    await detailed(s, 3, 20, STRANGER, 5, { advertised_rssi: -60 });
+    await s.run(3);
+    expect(s.pings()[0]!.closed_at).toBeNull();
+    // 100 m off with a faint one (bound 170.25), then 20 m strong (bound 30): back.
+    await detailed(s, 4, 100, STRANGER, 10, { advertised_rssi: -94 });
+    await detailed(s, 5, 20, STRANGER, 5, { advertised_rssi: -60 });
+    await s.run(5);
+    expect(s.pings()[0]!.closed_at).toEqual(at(5));
+    expect(s.sent.at(-1)).toMatchObject({
+      priority: 'notice',
+      title: 'EXAMPLE bag: reported back within 170 m of its anchor by another phone',
+    });
+    expect(s.sent.at(-1)!.body).toContain('The last 2 polled fixes are within 170 m of its anchor');
+  });
+
+  it('the move re-announce compares two fixes against the ceiling, not one fix’s bound', async () => {
+    const s = await setup();
+    await detailed(s, 0, 0, OWN, 5, { advertised_rssi: -60 });
+    await detailed(s, 1, 500, STRANGER, 5, { advertised_rssi: -60 });
+    await s.run(1);
+    expect(s.sent).toHaveLength(1);
+    await detailed(s, 2, 560, STRANGER, 5, { advertised_rssi: -60 }); // 60 m on: under 75
+    await s.run(2);
+    expect(s.sent).toHaveLength(1);
+    await detailed(s, 3, 590, STRANGER, 5, { advertised_rssi: -60 }); // 90 m on: over 75
+    await s.run(3);
+    expect(s.sent).toHaveLength(2);
+    expect(s.sent[1]!.title).toBe('EXAMPLE bag: reported again, moved, 590 m from its anchor');
+  });
+});
+
+describe('stranger-ping anchor: a moving own fix with no usable signal is left out', () => {
+  async function detailed(
+    s: Awaited<ReturnType<typeof setup>>,
+    minutes: number,
+    meters: number,
+    by: string,
+    details: Record<string, unknown>
+  ) {
+    await s.store.insertFix(
+      s.tag.id,
+      { at: new Date(at(0).getTime() + minutes * 60_000), latitude: north(meters), longitude: 0, accuracyMeters: 8, reportedBy: by, details },
+      new Date(at(0).getTime() + minutes * 60_000)
+    );
+  }
+
+  /**
+   * The owner parks and the phone reports the tag beside it (no reading, still),
+   * then two minutes later reports it again while walking away, 115 m off (no
+   * reading, 2.8 m/s). Later a passing phone reports it 20 m the other side.
+   */
+  async function walkedAway(entry: Partial<TrackerRuleEntry> = {}) {
+    const s = await setup(entry);
+    await detailed(s, 0, 0, OWN, { advertised_rssi: 0, speed: 0 });
+    await detailed(s, 2, 115, OWN, { advertised_rssi: 0, speed: 2.78 });
+    await s.run(0.05);
+    await detailed(s, 60, -20, STRANGER, { advertised_rssi: -95 });
+    await s.run(1);
+    return s;
+  }
+
+  it('the walk-away fix does not enter the anchor: a stranger near where it was parked opens nothing', async () => {
+    for (const ceilingMeters of [30, 75, 200]) {
+      const s = await walkedAway({ ceilingMeters });
+      expect(s.pings()).toHaveLength(0);
+    }
+    // The anchor is the parked fix: a stranger well past the bound reports its distance from there.
+    const s = await walkedAway({ ceilingMeters: 30 });
+    await detailed(s, 120, -100, STRANGER, { advertised_rssi: -60 });
+    await s.run(2);
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('100 m from its anchor, the last own fix,');
+  });
+
+  it('with ignoreWeakOwnFixes: false the walk-away fix is in the anchor, halfway between', async () => {
+    const s = await walkedAway({ ceilingMeters: 30, ignoreWeakOwnFixes: false });
+    expect(s.pings()).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('78 m from its anchor, the median of the last 2 own fixes,');
+  });
+
+  it('a strong moving own fix stays in: the owner drove off with it', async () => {
+    const s = await setup({ anchorFixes: 1 });
+    await detailed(s, 0, 0, OWN, { advertised_rssi: -55, speed: 0 });
+    await detailed(s, 10, 3000, OWN, { advertised_rssi: -50, speed: 12 });
+    await detailed(s, 20, 6000, OWN, { advertised_rssi: -52, speed: 13 });
+    await detailed(s, 30, 6040, STRANGER, { advertised_rssi: -75 });
+    await s.run(0.5);
+    expect(s.pings()).toHaveLength(0); // the anchor moved with the car to its newest own fix
+  });
+
+  it('pickAnchorFixes leaves the walk-away fix out and keeps the parked one', () => {
+    const WEAK = { ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1 };
+    const row = (id: string, minutes: number, details: Record<string, unknown>) =>
+      ({ id, fix_at: new Date(at(0).getTime() + minutes * 60_000), details }) as unknown as FixRow;
+    const newestFirst = [
+      row('faint-passing', 360, { advertised_rssi: -90, speed: 3.2 }),
+      row('walking', 2, { advertised_rssi: 0, speed: 2.78 }),
+      row('parked', 0, { advertised_rssi: 0, speed: 0 }),
+    ];
+    expect(pickAnchorFixes(newestFirst, 5, WEAK).map((f) => f.id)).toEqual(['parked']);
+    expect(pickAnchorFixes(newestFirst, 5, { ...WEAK, ignoreWeakOwnFixes: false }).map((f) => f.id)).toEqual([
+      'faint-passing',
+      'walking',
+      'parked',
+    ]);
+    // Every own fix moving and unsignaled: the anchor falls back to them as they are.
+    expect(pickAnchorFixes(newestFirst.slice(0, 2), 5, WEAK).map((f) => f.id)).toEqual(['faint-passing', 'walking']);
   });
 });

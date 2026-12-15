@@ -43,8 +43,11 @@ export function parseRules(doc: unknown): Rules {
       optNum(defaultsRaw.defaultAccuracyMeters, 'defaults.defaultAccuracyMeters', 0) ??
       DEFAULT_RULES_DEFAULTS.defaultAccuracyMeters,
     staleHours: optNum(defaultsRaw.staleHours, 'defaults.staleHours', 0) ?? DEFAULT_RULES_DEFAULTS.staleHours,
-    jitterMeters:
-      optNum(defaultsRaw.jitterMeters, 'defaults.jitterMeters', 0) ?? DEFAULT_RULES_DEFAULTS.jitterMeters,
+    // `jitterMeters` is the old name of `ceilingMeters`; the new name wins.
+    ceilingMeters:
+      optPositive(defaultsRaw.ceilingMeters, 'defaults.ceilingMeters') ??
+      optNum(defaultsRaw.jitterMeters, 'defaults.jitterMeters', 0) ??
+      DEFAULT_RULES_DEFAULTS.ceilingMeters,
     anchorFixes:
       optInt(defaultsRaw.anchorFixes, 'defaults.anchorFixes', 1) ?? DEFAULT_RULES_DEFAULTS.anchorFixes,
     closeFixes:
@@ -60,6 +63,7 @@ export function parseRules(doc: unknown): Rules {
     weakWindowMinutes:
       optPositive(defaultsRaw.weakWindowMinutes, 'defaults.weakWindowMinutes') ??
       DEFAULT_RULES_DEFAULTS.weakWindowMinutes,
+    movingSpeed: optPositive(defaultsRaw.movingSpeed, 'defaults.movingSpeed') ?? DEFAULT_RULES_DEFAULTS.movingSpeed,
     withOwner: optBool(defaultsRaw.withOwner, 'defaults.withOwner') ?? DEFAULT_RULES_DEFAULTS.withOwner,
     withOwnerMeters:
       optPositive(defaultsRaw.withOwnerMeters, 'defaults.withOwnerMeters') ?? DEFAULT_RULES_DEFAULTS.withOwnerMeters,
@@ -91,6 +95,8 @@ export function parseRules(doc: unknown): Rules {
         throw new RulesFileError(`${where}.zone names an unknown zone`);
       }
       const staleHours = optNum(t.staleHours, `${where}.staleHours`, 0);
+      const ceilingMeters = optPositive(t.ceilingMeters, `${where}.ceilingMeters`);
+      // The old name, validated as it always was so an existing file still parses.
       const jitterMeters = optNum(t.jitterMeters, `${where}.jitterMeters`, 0);
       const anchorFixes = optInt(t.anchorFixes, `${where}.anchorFixes`, 1);
       const closeFixes = optInt(t.closeFixes, `${where}.closeFixes`, 1);
@@ -102,6 +108,7 @@ export function parseRules(doc: unknown): Rules {
       const weakRssi = optNegative(t.weakRssi, `${where}.weakRssi`);
       const weakDropDb = optPositive(t.weakDropDb, `${where}.weakDropDb`);
       const weakWindowMinutes = optPositive(t.weakWindowMinutes, `${where}.weakWindowMinutes`);
+      const movingSpeed = optPositive(t.movingSpeed, `${where}.movingSpeed`);
       const withOwner = optBool(t.withOwner, `${where}.withOwner`);
       const withOwnerMeters = optPositive(t.withOwnerMeters, `${where}.withOwnerMeters`);
       const withOwnerMinutes = optPositive(t.withOwnerMinutes, `${where}.withOwnerMinutes`);
@@ -112,6 +119,7 @@ export function parseRules(doc: unknown): Rules {
         match: { ...(name !== undefined ? { name } : {}), ...(id !== undefined ? { id } : {}) },
         ...(staleHours !== undefined ? { staleHours } : {}),
         ...(zone !== undefined ? { zone } : {}),
+        ...(ceilingMeters !== undefined ? { ceilingMeters } : {}),
         ...(jitterMeters !== undefined ? { jitterMeters } : {}),
         ...(anchorFixes !== undefined ? { anchorFixes } : {}),
         ...(closeFixes !== undefined ? { closeFixes } : {}),
@@ -123,6 +131,7 @@ export function parseRules(doc: unknown): Rules {
         ...(weakRssi !== undefined ? { weakRssi } : {}),
         ...(weakDropDb !== undefined ? { weakDropDb } : {}),
         ...(weakWindowMinutes !== undefined ? { weakWindowMinutes } : {}),
+        ...(movingSpeed !== undefined ? { movingSpeed } : {}),
         ...(withOwner !== undefined ? { withOwner } : {}),
         ...(withOwnerMeters !== undefined ? { withOwnerMeters } : {}),
         ...(withOwnerMinutes !== undefined ? { withOwnerMinutes } : {}),

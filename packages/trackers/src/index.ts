@@ -342,11 +342,13 @@ export { haversineMeters, zoneVerdict, isStale, matchRule } from './rules.js';
 export { registerTrackerRoutes, DEFAULT_MAP_TILES, type MapTiles, type TrackerRoutesConfig } from './routes.js';
 export { estimateLocation, weightedGeometricMedian, fixWeight, EPISODE_CAP, type Estimate, type EstimateFix } from './estimate.js';
 export { classifyReporter, ownReporterIndex } from './reporters.js';
+export { fixBoundMeters, signalRangeMeters, ceilingFor, BOUND_FLOOR_METERS, type BoundFix } from './bound.js';
 export {
   isWeakTrailingOwnFix,
   weakTrailingOwnFixIds,
   weakFixSettings,
   advertisedRssi,
+  isMoving,
   type WeakFixSettings,
   type WeakFixThresholds,
 } from './weak-fix.js';

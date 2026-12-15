@@ -2,9 +2,10 @@
   "zones": { "home": { "latitude": 0, "longitude": 0, "radiusMeters": 150 } },
   "trackers": [
     { "match": { "name": "EXAMPLE bike" }, "staleHours": 24, "zone": "home" },
-    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72, "jitterMeters": 40 },
+    { "match": { "name": "EXAMPLE keys" }, "staleHours": 72, "ceilingMeters": 40 },
+    { "match": { "name": "EXAMPLE car" }, "ceilingMeters": 200 },
     { "match": { "name": "EXAMPLE suitcase" }, "strangerPing": false },
     { "match": { "name": "EXAMPLE scooter" }, "missing": true }
   ],
-  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150, "jitterMeters": 75, "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3, "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10, "weakWindowMinutes": 30, "withOwner": true, "withOwnerMeters": 75, "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerHoldMinutes": 5, "withOwnerAsk": true }
+  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150, "ceilingMeters": 75, "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3, "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10, "weakWindowMinutes": 30, "movingSpeed": 1, "withOwner": true, "withOwnerMeters": 75, "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerHoldMinutes": 5, "withOwnerAsk": true }
 }
