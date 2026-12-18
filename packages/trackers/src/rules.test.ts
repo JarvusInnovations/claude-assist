@@ -156,7 +156,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, ceilingMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5, withOwnerAsk: true } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, ceilingMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5, withOwnerAsk: true, newestOwnMinutes: 30 } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -377,6 +377,18 @@ describe('rules file', () => {
     }
   });
 
+  it('newestOwnMinutes defaults to 30, is set in defaults and per tracker, and must be above 0', () => {
+    expect(parseRules({}).defaults.newestOwnMinutes).toBe(30);
+    expect(parseRules({ defaults: { newestOwnMinutes: 45.5 } }).defaults.newestOwnMinutes).toBe(45.5);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, newestOwnMinutes: 10 }] }).trackers[0]).toMatchObject({
+      newestOwnMinutes: 10,
+    });
+    for (const bad of [0, -1, '30', null, true, [30], Number.NaN]) {
+      expect(() => parseRules({ defaults: { newestOwnMinutes: bad } })).toThrow(RulesFileError);
+      expect(() => parseRules({ trackers: [{ match: { name: 'x' }, newestOwnMinutes: bad }] })).toThrow(RulesFileError);
+    }
+  });
+
   it('parses the shipped example', async () => {
     const example = await Bun.file(join(import.meta.dir, '..', 'EXAMPLE_rules.json')).json();
     const r = parseRules(example);
@@ -401,6 +413,7 @@ describe('rules file', () => {
       withOwnerSpeed: 5,
       withOwnerHoldMinutes: 5,
       withOwnerAsk: true,
+      newestOwnMinutes: 30,
     });
     expect(r.trackers[1]).toMatchObject({ ceilingMeters: 40 });
     expect(r.trackers[2]).toMatchObject({ ceilingMeters: 200 });

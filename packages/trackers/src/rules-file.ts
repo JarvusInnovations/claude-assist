@@ -76,6 +76,8 @@ export function parseRules(doc: unknown): Rules {
       optNum(defaultsRaw.withOwnerHoldMinutes, 'defaults.withOwnerHoldMinutes', 0) ??
       DEFAULT_RULES_DEFAULTS.withOwnerHoldMinutes,
     withOwnerAsk: optBool(defaultsRaw.withOwnerAsk, 'defaults.withOwnerAsk') ?? DEFAULT_RULES_DEFAULTS.withOwnerAsk,
+    newestOwnMinutes:
+      optPositive(defaultsRaw.newestOwnMinutes, 'defaults.newestOwnMinutes') ?? DEFAULT_RULES_DEFAULTS.newestOwnMinutes,
   };
 
   const trackers: TrackerRuleEntry[] = [];
@@ -115,6 +117,7 @@ export function parseRules(doc: unknown): Rules {
       const withOwnerSpeed = optPositive(t.withOwnerSpeed, `${where}.withOwnerSpeed`);
       const withOwnerHoldMinutes = optNum(t.withOwnerHoldMinutes, `${where}.withOwnerHoldMinutes`, 0);
       const withOwnerAsk = optBool(t.withOwnerAsk, `${where}.withOwnerAsk`);
+      const newestOwnMinutes = optPositive(t.newestOwnMinutes, `${where}.newestOwnMinutes`);
       trackers.push({
         match: { ...(name !== undefined ? { name } : {}), ...(id !== undefined ? { id } : {}) },
         ...(staleHours !== undefined ? { staleHours } : {}),
@@ -138,6 +141,7 @@ export function parseRules(doc: unknown): Rules {
         ...(withOwnerSpeed !== undefined ? { withOwnerSpeed } : {}),
         ...(withOwnerHoldMinutes !== undefined ? { withOwnerHoldMinutes } : {}),
         ...(withOwnerAsk !== undefined ? { withOwnerAsk } : {}),
+        ...(newestOwnMinutes !== undefined ? { newestOwnMinutes } : {}),
       });
     });
   }

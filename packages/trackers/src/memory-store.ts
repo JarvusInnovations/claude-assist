@@ -279,6 +279,7 @@ export class MemoryTrackerStore implements TrackerStore {
     priority: AlertPriority;
     openedAt: Date;
     openedFixId: string | null;
+    decision?: Record<string, unknown> | null;
   }): Promise<ConditionRow> {
     if (await this.getOpenCondition(input.trackerId, input.rule)) {
       throw new Error('duplicate key value violates unique constraint "idx_trackers_conditions_open"');
@@ -294,6 +295,7 @@ export class MemoryTrackerStore implements TrackerStore {
       announced_fix_id: null,
       last_reminded_at: null,
       closed_at: null,
+      decision: input.decision ?? null,
     };
     this.conditions.push(row);
     return { ...row };
