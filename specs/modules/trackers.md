@@ -246,7 +246,7 @@ poll.
 | --- | --- | --- | --- |
 | `stale` | the newest fix is older than `staleHours` | a newer fix arrives | `notice` |
 | `left-zone` | the newest fix is outside the tracker's zone by more than the fix's accuracy | a fix lands inside the zone | `interrupt` |
-| `stranger-ping` | the newest fix is an **other** fix farther from the tracker's anchor (the median of its recent own fixes) than that fix's **bound** (set by its signal strength, accuracy and report lag, at most `ceilingMeters`) plus the anchor's **radius** (how well the anchor is known), and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within their bounds plus the radius of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
+| `stranger-ping` | the newest fix is an **other** fix farther from the tracker's anchor (the median of its recent own fixes) than that fix's **bound** (set by its signal strength, accuracy and report lag, at most `ceilingMeters`) plus the anchor's **radius** (how well the anchor is known), it is not that close to the tracker's **newest own fix** either, and the tracker is not **with the owner** (opening may be held a few minutes while an owner's phone may still report, or a few seconds while one is asked) | an **own** fix arrives, or the newest `closeFixes` polled fixes are all back within their bounds plus the radius of the anchor, or the newest fix is an other fix that passes the with-owner test | `interrupt` |
 
 - **`stale`** defaults to 24 hours and is set per tracker, because a tracker on
   something parked for a week is not one on a daily bag. A tracker with no fix
@@ -373,6 +373,50 @@ poll.
   15 seconds before the phone heard the car at 7 m/s, came out 91 m off; under
   the old rule, with the motion inside the ceiling, it raised a false alarm at
   a 150 m ceiling.
+- **The newest own fix.** The median is right for a tracker at rest and lags
+  one that has just moved: when the owner carries a tracker somewhere new, the
+  anchor stays at the old place until most of the newest `anchorFixes` own
+  fixes are at the new one. In that gap a stranger's phone reporting the
+  tracker beside the owner, right where the owner's own phone just put it,
+  would open `stranger-ping`. So an other fix F that would open it is first
+  tested against the tracker's newest own fix O, and does not open when
+  `distance <= bound + radius`, with `distance` from F's tested point to O,
+  `bound` F's own bound and `radius` the anchor's radius, the same circle
+  against circle as the anchor test with O in place of the median. O counts
+  only when all of these hold:
+  - it is the newest own fix that is not **weak trailing**. A weak trailing own
+    fix says where the owner's phone went, not where the tracker is, so it
+    never counts here: the test passes over it to the newest own fix that is
+    not weak trailing, and with none, no own fix counts. With
+    `ignoreWeakOwnFixes: false` the newest own fix counts as it is.
+  - `F.fix_at - O.fix_at` is at most `newestOwnMinutes` (default 30, a number
+    above 0, set per tracker or in `defaults`). The default is
+    `weakWindowMinutes`: the span over which the module already takes one own
+    fix to speak for the ones after it. Past it the median alone decides. It is
+    longer than `withOwnerMinutes` on purpose: an own fix is the owner's phone
+    hearing the tracker itself, not a stand-in for where the owner is, and
+    after a move the owner's phone can go longer than `withOwnerMinutes`
+    without reporting the tracker again.
+  - O's `accuracy_meters` is not read, for the reason the anchor's radius does
+    not read it: an owner's phone at rest reports a coarse cached accuracy
+    while its reports land within meters of each other.
+
+  The test runs before the with-owner test, so a fix it keeps quiet asks no
+  phone. This only keeps a fix from opening. It never closes an open condition, never
+  holds back a re-announcement, and changes no other test: a fix away from
+  both the anchor and the newest own fix opens exactly as before, so a
+  tracker taken from where the owner left it still alarms on the first
+  stranger's report away from that spot.
+- **What the module keeps about each decision.** An opened `stranger-ping`
+  keeps, in the condition's `decision`, the inputs it opened on: the fix,
+  the anchor (kind, how many own fixes, the newest one's time, the distance,
+  the fix's bound, how far it was moved, the radius), the newest-own-fix test
+  (the own fix, its age against F, the distance and what it was tested
+  against, or why no own fix counted: none, weak trailing, too old), the
+  with-owner verdict and how asking went (`off`, not asked and why, answered,
+  or no answer). A fix beyond the anchor that does not open logs the same
+  inputs once per evaluation at `info`, with the reason: the newest own fix,
+  with the owner, or held. Ids, times and meters only: no position.
 - **`jitterMeters`** is the old name of `ceilingMeters`, from when the test was
   one flat distance. It is still read, so an existing rules file keeps working:
   per tracker, `ceilingMeters` wins over `jitterMeters` in the same entry, and
@@ -514,7 +558,9 @@ poll.
        vendor's reporting devices on this fix, because an answered request is
        fresher than anything the vendor will send. No request was answered:
        the hold is what it was without asking, on the vendor's reporting
-       devices and `withOwnerHoldMinutes`.
+       devices and `withOwnerHoldMinutes`. When it then opens, the opening
+       message says the owner's phone was asked for its position and did not
+       answer, so an alarm raised without that check reads as one.
     5. The module sets a one-shot timer for the end of the request's pending
        time and evaluates the tracker then. Trackers whose timers end at the
        same moment share one timer and one evaluation. A restart loses the
@@ -576,7 +622,7 @@ Schema `trackers`.
 | --- | --- |
 | `trackers.trackers` | one row per `(provider, provider_tracker_id)`: name, kind, `first_seen_at`, `last_polled_at`, `missing_since`, the newest fix denormalized for cheap reads |
 | `trackers.fixes` | one row per distinct fix: `tracker_id`, `fix_at`, `latitude`, `longitude`, `accuracy_meters`, `reported_by`, `source` (`poll` or `history`), `observed_at` (when we first saw it), `details JSONB` (the provider's allowlisted extras); unique on `(tracker_id, fix_at)` |
-| `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, the fix that opened it, and `announced_fix_id`, the fix the last announcement was about. A `missing` flag is kept as a `missing` row here, open while the flag is set |
+| `trackers.conditions` | one row per `(tracker_id, rule)` opening: `opened_at`, `announced_at`, `last_reminded_at`, `closed_at`, the fix that opened it, and `announced_fix_id`, the fix the last announcement was about, and `decision JSONB`, the inputs a `stranger-ping` opened on (null for other rules and for rows opened before it existed). A `missing` flag is kept as a `missing` row here, open while the flag is set |
 | `trackers.provider_state` | one row per provider: the stable client id |
 | `trackers.own_reporters` | one row per `(provider, reporter_id)` seen on a reporting device's own fix, with the tracker it came from and `first_seen_at` |
 | `trackers.location_asks` | one row per `(fix_id, request_id)`: the location requests made before alarming on that fix, and `asked_at` |
@@ -625,7 +671,8 @@ The rules file is instance data and lives outside this repository. An
     "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10,
     "weakWindowMinutes": 30, "movingSpeed": 1, "withOwner": true, "withOwnerMeters": 75,
     "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerSpeedFactor": 1.5,
-    "withOwnerSpeedCap": 45, "withOwnerSpeedSeconds": 120, "withOwnerHoldMinutes": 5
+    "withOwnerSpeedCap": 45, "withOwnerSpeedSeconds": 120, "withOwnerHoldMinutes": 5,
+    "newestOwnMinutes": 30
   }
 }
 ```
@@ -649,7 +696,7 @@ Read-only, for the agent and the admin UI.
 - `GET /trackers/motion`: for every tracker with a fix in the last hour, in one
   call, whether it is moving and, when it is, its speed, heading and trail.
   See "Moving, and its trail".
-- `GET /trackers/conditions?open=true`: open and recent conditions.
+- `GET /trackers/conditions?open=true`: open and recent conditions, each with its `decision`.
 
 ## Where it probably is
 
