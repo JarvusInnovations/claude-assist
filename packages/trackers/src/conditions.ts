@@ -26,6 +26,11 @@
  *     that run, and it is never the anchor. While open, an other fix farther
  *     than `ceilingMeters` from the fix last announced is announced again at
  *     interrupt: the thing is moving.
+ *   - The newest own fix: an other fix that would open is first tested against
+ *     the tracker's newest own fix that is not weak trailing, when it is no
+ *     more than `newestOwnMinutes` older than the fix, with the anchor's
+ *     radius. Within it, nothing opens: the median lags a tracker that has
+ *     just moved with its owner. It never closes or holds anything.
  *   - With the owner (with-owner.ts): before stranger-ping opens or
  *     re-announces on an other fix, one of the owner's phones with a stored
  *     position plausibly next to that fix keeps it quiet, and closes one that
@@ -147,6 +152,117 @@ interface AnchorPoint {
   kind: AnchorInfo['kind'];
   at: Date;
   fixes?: number;
+  /** The newest own fix that may count for the newest-own-fix test (newestCountedOwnFix). */
+  newestOwn: NewestCountedOwnFix;
+}
+
+/** The newest own fix that is not weak trailing, and how many newer weak trailing ones were passed over. */
+export interface NewestCountedOwnFix {
+  fix: FixRow | null;
+  /** Newer own fixes passed over because they are weak trailing. */
+  passedOverWeak: number;
+}
+
+/**
+ * The newest own fix that may count for the newest-own-fix test, from the
+ * newest own fixes read (newest first): the newest that is not weak trailing,
+ * each judged against the fixes read before it, as for the anchor. With
+ * `ignoreWeakOwnFixes` off, the newest as it is. A weak trailing own fix says
+ * where the owner's phone went, so unlike the anchor there is no fallback to
+ * one: when every fix read is weak trailing, none counts.
+ */
+export function newestCountedOwnFix<T extends FixRow>(newestOwn: readonly T[], weak: WeakFixSettings): NewestCountedOwnFix {
+  if (newestOwn.length === 0) return { fix: null, passedOverWeak: 0 };
+  if (!weak.ignoreWeakOwnFixes) return { fix: newestOwn[0]!, passedOverWeak: 0 };
+  const asOwn = newestOwn.map((f) => ({ ...f, reporter_class: 'own' as const }));
+  for (let i = 0; i < newestOwn.length; i++) {
+    if (!isWeakTrailingOwnFix(asOwn[i]!, asOwn.slice(i + 1), weak)) return { fix: newestOwn[i]!, passedOverWeak: i };
+  }
+  return { fix: null, passedOverWeak: newestOwn.length };
+}
+
+/** The outcome of the newest-own-fix test for an other fix (specs/modules/trackers.md, "The newest own fix"). */
+export type NewestOwnTest =
+  /** No own fix counted: none on record, every one read weak trailing, or the counted one too old. */
+  | { counted: false; reason: 'none' | 'weak-trailing' | 'too-old'; fix_id?: string; age_seconds?: number; passed_over_weak: number }
+  /** An own fix counted: `within` keeps the fix from opening. */
+  | {
+      counted: true;
+      fix_id: string;
+      age_seconds: number;
+      distance_meters: number;
+      /** The fix's bound plus the anchor's radius. */
+      limit_meters: number;
+      within: boolean;
+      passed_over_weak: number;
+    };
+
+/**
+ * Test an other fix against the tracker's newest own fix: `point` is the
+ * fix's tested point (fixReach), `boundMeters` its bound, `radiusMeters` the
+ * anchor's radius. The own fix counts when it is no more than
+ * `newestOwnMinutes` before the fix; its accuracy is not read. Pure.
+ */
+export function newestOwnTest(
+  fix: Pick<FixRow, 'fix_at'>,
+  point: Point,
+  boundMeters: number,
+  radiusMeters: number,
+  newest: NewestCountedOwnFix,
+  newestOwnMinutes: number
+): NewestOwnTest {
+  const passed_over_weak = newest.passedOverWeak;
+  if (!newest.fix) return { counted: false, reason: passed_over_weak > 0 ? 'weak-trailing' : 'none', passed_over_weak };
+  const age_seconds = (fix.fix_at.getTime() - newest.fix.fix_at.getTime()) / 1000;
+  if (age_seconds > newestOwnMinutes * 60) {
+    return { counted: false, reason: 'too-old', fix_id: newest.fix.id, age_seconds, passed_over_weak };
+  }
+  const distance_meters = haversineMeters(point, newest.fix);
+  const limit_meters = boundMeters + radiusMeters;
+  return {
+    counted: true,
+    fix_id: newest.fix.id,
+    age_seconds,
+    distance_meters,
+    limit_meters,
+    within: distance_meters <= limit_meters,
+    passed_over_weak,
+  };
+}
+
+/** How asking the owner's devices went for one fix (askFirst). */
+export type AskOutcome =
+  /** Asking is off, the location module is absent, or the with-owner test is off. */
+  | { status: 'off' }
+  /** The stored positions already passed the test: no need to ask. */
+  | { status: 'not-needed' }
+  /** Not asked, and why. */
+  | { status: 'not-asked'; reason: 'fix-too-old' | 'no-askable-device' | 'devices-fresh' | 'timeout' | 'none-sent' | 'error' }
+  /** Asked: a request is still pending, one was answered, or none was answered. */
+  | { status: 'pending' | 'answered' | 'no-answer'; requests: number };
+
+/**
+ * What a stranger-ping opened on, kept in the condition's `decision`: ids,
+ * times and meters, never a position.
+ */
+export interface OpenDecision {
+  [key: string]: unknown;
+  fix_id: string;
+  fix_at: string;
+  observed_at: string;
+  evaluated_at: string;
+  anchor: {
+    kind: AnchorInfo['kind'];
+    fixes: number | null;
+    at: string;
+    distance_meters: number;
+    bound_meters: number;
+    moved_meters: number;
+    radius_meters: number;
+  } | null;
+  newest_own: NewestOwnTest | null;
+  with_owner: WithOwnerVerdict['kind'] | 'off';
+  ask: AskOutcome;
 }
 
 /**
@@ -237,6 +353,8 @@ interface Context {
   anchor?: AnchorInfo | null;
   back?: BackAtAnchor;
   withOwner?: WithOwnerClose;
+  /** The inputs a stranger-ping opens on, kept with the condition. */
+  decision?: OpenDecision;
 }
 
 /** The reason the module gives the location module when it asks. */
@@ -354,6 +472,7 @@ export class ConditionEngine {
         entry?.closeFixes ?? rules.defaults.closeFixes,
         weakFixSettings(entry, rules.defaults),
         withOwnerSettings(entry, rules.defaults),
+        entry?.newestOwnMinutes ?? rules.defaults.newestOwnMinutes,
         ownerPhones(tracker, trackers),
         own,
         base,
@@ -387,6 +506,7 @@ export class ConditionEngine {
     closeFixes: number,
     weak: WeakFixSettings,
     withOwner: WithOwnerSettings,
+    newestOwnMinutes: number,
     phones: TrackerRow[],
     own: OwnReporters,
     ctx: Context,
@@ -447,10 +567,44 @@ export class ConditionEngine {
 
     if (!open) {
       const beyond = anchor !== null && anchor.distanceMeters > bound + anchor.radiusMeters;
-      if (!beyond) return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+      if (!beyond || !anchorPoint) return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+      const decision: OpenDecision = {
+        fix_id: newest.id,
+        fix_at: newest.fix_at.toISOString(),
+        observed_at: newest.observed_at.toISOString(),
+        evaluated_at: ctx.now.toISOString(),
+        anchor: {
+          kind: anchor.kind,
+          fixes: anchor.fixes ?? null,
+          at: anchor.at.toISOString(),
+          distance_meters: round1(anchor.distanceMeters),
+          bound_meters: round1(bound),
+          moved_meters: round1(reach.movedMeters),
+          radius_meters: round1(anchor.radiusMeters),
+        },
+        newest_own: null,
+        with_owner: withOwner.withOwner ? 'no' : 'off',
+        ask: { status: 'off' },
+      };
+      // Next to the newest own fix: the median lags a tracker that just moved with its owner.
+      const nt = newestOwnTest(newest, reach.point, bound, anchorPoint.radiusMeters, anchorPoint.newestOwn, newestOwnMinutes);
+      decision.newest_own = roundTest(nt);
+      if (nt.counted && nt.within) {
+        this.log.info({ tracker: tracker.id, reason: 'newest-own-fix', decision }, 'Trackers: stranger-ping not opened');
+        return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+      }
       // With the owner, or waiting for a fresher phone position or an answer: not yet.
-      const v = await this.askFirst(tracker, newest, phones, withOwner, ctx.now);
-      return this.apply(tracker, 'stranger-ping', v.kind === 'no' ? 'open' : 'keep', pingCtx, summary);
+      const { verdict: v, ask } = await this.askFirst(tracker, newest, phones, withOwner, ctx.now);
+      decision.ask = ask;
+      if (withOwner.withOwner) decision.with_owner = v.kind;
+      if (v.kind !== 'no') {
+        this.log.info(
+          { tracker: tracker.id, reason: v.kind === 'with' ? 'with-owner' : 'held', decision },
+          'Trackers: stranger-ping not opened'
+        );
+        return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
+      }
+      return this.apply(tracker, 'stranger-ping', 'open', { ...pingCtx, decision }, summary);
     }
 
     // Open, and the newest (other) fix is next to one of the owner's phones:
@@ -469,7 +623,7 @@ export class ConditionEngine {
       const lastId = open.announced_fix_id ?? open.opened_fix_id;
       const last: FixRow | null = lastId ? await this.store.getFix(lastId) : null;
       if (last && haversineMeters(newest, last) > ceilingMeters) {
-        const v = await this.askFirst(tracker, newest, phones, withOwner, ctx.now);
+        const { verdict: v } = await this.askFirst(tracker, newest, phones, withOwner, ctx.now);
         // An answer put it next to the owner: close, as any with-owner fix does.
         if (v.kind === 'with') return this.apply(tracker, 'stranger-ping', 'closed', withOwnerClose(v), summary);
         // Held for a fresher phone position, or for an answer: not yet.
@@ -556,8 +710,8 @@ export class ConditionEngine {
     phones: TrackerRow[],
     settings: WithOwnerSettings,
     now: Date
-  ): Promise<WithOwnerVerdict> {
-    if (!settings.withOwner) return { kind: 'no' };
+  ): Promise<{ verdict: WithOwnerVerdict; ask: AskOutcome }> {
+    if (!settings.withOwner) return { verdict: { kind: 'no' }, ask: { status: 'off' } };
     const asking = settings.withOwnerAsk && this.location !== null;
 
     // 1. The asks for F and their states, first.
@@ -568,22 +722,30 @@ export class ConditionEngine {
         if (asks.length > 0) states = await this.location!.requests(asks.map((a) => a.request_id));
       } catch (err) {
         this.log.warn({ err, tracker: tracker.id }, 'Trackers: could not read the location asks; deciding without them');
-        return this.plainVerdict(fix, await this.ownerEvidence(fix, phones, settings), settings, now);
+        const verdict = this.plainVerdict(fix, await this.ownerEvidence(fix, phones, settings), settings, now);
+        return { verdict, ask: { status: 'not-asked', reason: 'error' } };
       }
     }
 
     // 2. Then the phones' positions.
     const evidence = await this.ownerEvidence(fix, phones, settings);
     const plain = this.plainVerdict(fix, evidence, settings, now);
-    if (plain.kind === 'with' || !asking) return plain;
+    if (!asking) return { verdict: plain, ask: { status: 'off' } };
+    if (plain.kind === 'with') return { verdict: plain, ask: { status: 'not-needed' } };
+    const notAsked = (reason: Extract<AskOutcome, { status: 'not-asked' }>['reason']) => ({
+      verdict: plain,
+      ask: { status: 'not-asked', reason } as AskOutcome,
+    });
 
     if (states === null) {
       // 3. Not asked yet: ask, when an answer could still count.
       const windowMs = settings.withOwnerMinutes * 60_000;
-      if (now.getTime() - fix.fix_at.getTime() > windowMs) return plain;
+      if (now.getTime() - fix.fix_at.getTime() > windowMs) return notAsked('fix-too-old');
       const askable = evidence.devices.filter((d) => d.can_ask);
-      if (askable.length === 0) return plain;
-      if (askable.every((d) => d.latest !== null && d.latest.at.getTime() >= fix.fix_at.getTime())) return plain;
+      if (askable.length === 0) return notAsked('no-askable-device');
+      if (askable.every((d) => d.latest !== null && d.latest.at.getTime() >= fix.fix_at.getTime())) {
+        return notAsked('devices-fresh');
+      }
       try {
         const asked = await this.requestWithin(this.askTimeoutMs);
         if (asked === 'timeout') {
@@ -591,9 +753,9 @@ export class ConditionEngine {
             { tracker: tracker.id, fix: fix.id, timeoutMs: this.askTimeoutMs },
             'Trackers: the location module did not send the request in time; deciding without asking'
           );
-          return plain;
+          return notAsked('timeout');
         }
-        if (asked.length === 0) return plain;
+        if (asked.length === 0) return notAsked('none-sent');
         await this.store.recordLocationAsks(
           fix.id,
           asked.map((r) => r.id),
@@ -604,11 +766,13 @@ export class ConditionEngine {
         states = asked;
       } catch (err) {
         this.log.warn({ err, tracker: tracker.id }, 'Trackers: could not ask the location module; deciding without it');
-        return plain;
+        return notAsked('error');
       }
     }
 
     // 4. Each answering position, tested on its own.
+    const requests = states.length;
+    const answered = states.some((r) => r.status === 'answered');
     for (const r of states) {
       if (r.status !== 'answered' || !r.position_id) continue;
       const p = await this.location!.position(r.position_id).catch(() => null);
@@ -619,14 +783,17 @@ export class ConditionEngine {
         dtSeconds <= settings.withOwnerMinutes * 60 &&
         distanceMeters <= settings.withOwnerMeters + settings.withOwnerSpeed * dtSeconds
       ) {
-        return { kind: 'with', distanceMeters, dtSeconds, phoneAt: p.at };
+        return { verdict: { kind: 'with', distanceMeters, dtSeconds, phoneAt: p.at }, ask: { status: 'answered', requests } };
       }
     }
 
-    if (states.some((r) => r.status === 'pending')) return { kind: 'hold' };
-    if (states.some((r) => r.status === 'answered')) return { kind: 'no' };
+    if (states.some((r) => r.status === 'pending')) return { verdict: { kind: 'hold' }, ask: { status: 'pending', requests } };
+    if (answered) return { verdict: { kind: 'no' }, ask: { status: 'answered', requests } };
     // No answer: the hold as it was without asking, on the vendor's reporting devices.
-    return withOwnerVerdict(fix, evidence.vendorPhones, evidence.vendorFixes, settings, now);
+    return {
+      verdict: withOwnerVerdict(fix, evidence.vendorPhones, evidence.vendorFixes, settings, now),
+      ask: { status: 'no-answer', requests },
+    };
   }
 
   /** `location.request()`, or `timeout` when it has not come back within `ms`. */
@@ -668,11 +835,18 @@ export class ConditionEngine {
         kind: 'own',
         at: ownFixes[0]!.fix_at,
         fixes: ownFixes.length,
+        newestOwn: newestCountedOwnFix(newestOwn, weak),
       };
     }
     const oldest = await this.store.oldestPolledFix(tracker.id);
     return oldest
-      ? { point: oldest, radiusMeters: fixBoundMeters(oldest, ceilingMeters), kind: 'oldest', at: oldest.fix_at }
+      ? {
+          point: oldest,
+          radiusMeters: fixBoundMeters(oldest, ceilingMeters),
+          kind: 'oldest',
+          at: oldest.fix_at,
+          newestOwn: { fix: null, passedOverWeak: 0 },
+        }
       : null;
   }
 
@@ -728,9 +902,13 @@ export class ConditionEngine {
         priority: RULE_PRIORITY[rule],
         openedAt: ctx.now,
         openedFixId: tracker.last_fix_id,
+        ...(ctx.decision ? { decision: ctx.decision } : {}),
       });
       summary.opened++;
-      this.log.info({ tracker: tracker.id, rule }, 'Trackers: condition opened');
+      this.log.info(
+        { tracker: tracker.id, rule, ...(ctx.decision ? { decision: ctx.decision } : {}) },
+        'Trackers: condition opened'
+      );
       if (await this.deliver(message('open', rule, tracker, condition, ctx), tracker, rule)) {
         await this.store.markAnnounced(condition.id, ctx.now, tracker.last_fix_id);
         summary.notified++;
@@ -800,7 +978,7 @@ export function message(
   transition: Transition,
   rule: RuleName,
   tracker: TrackerRow,
-  condition: Pick<ConditionRow, 'opened_fix_id' | 'priority'>,
+  condition: Pick<ConditionRow, 'opened_fix_id' | 'priority'> & Partial<Pick<ConditionRow, 'decision'>>,
   ctx: {
     now: Date;
     zoneName: string | null;
@@ -876,6 +1054,10 @@ export function message(
     }
   }
 
+  if (rule === 'stranger-ping' && transition === 'open' && askWentUnanswered(condition.decision)) {
+    body += ' Your phone was asked for its position before this alert and did not answer.';
+  }
+
   if (rule === 'stranger-ping' && transition === 'close' && ctx.withOwner) {
     const w = ctx.withOwner;
     const gap = w.dtSeconds < 60 ? `${Math.round(w.dtSeconds)}s` : formatAge(w.dtSeconds * 1000);
@@ -883,4 +1065,25 @@ export function message(
   }
 
   return { priority, title, body, ...(url ? { url, urlTitle: 'Map of last fix' } : {}) };
+}
+
+/** True when a stranger-ping's decision says its owner's devices were asked and none answered. */
+function askWentUnanswered(decision: Record<string, unknown> | null | undefined): boolean {
+  const ask = decision?.ask;
+  return typeof ask === 'object' && ask !== null && (ask as { status?: unknown }).status === 'no-answer';
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+/** The newest-own-fix test with its meters and seconds rounded for the record. */
+function roundTest(t: NewestOwnTest): NewestOwnTest {
+  if (!t.counted) return t.age_seconds === undefined ? t : { ...t, age_seconds: round1(t.age_seconds) };
+  return {
+    ...t,
+    age_seconds: round1(t.age_seconds),
+    distance_meters: round1(t.distance_meters),
+    limit_meters: round1(t.limit_meters),
+  };
 }
