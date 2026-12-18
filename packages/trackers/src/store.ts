@@ -125,6 +125,8 @@ export interface TrackerStore extends ClientIdStore {
     priority: AlertPriority;
     openedAt: Date;
     openedFixId: string | null;
+    /** The inputs it opened on (stranger-ping). */
+    decision?: Record<string, unknown> | null;
   }): Promise<ConditionRow>;
   /** An announcement went out at `at`, about `fixId` when given. */
   markAnnounced(conditionId: string, at: Date, fixId?: string | null): Promise<void>;
@@ -146,6 +148,12 @@ function parseDetails(value: unknown): Record<string, unknown> {
     }
   }
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** A condition as read: `decision` parsed, null when absent or not an object. */
+function toConditionRow(row: ConditionRow): ConditionRow {
+  const raw = (row as { decision?: unknown }).decision;
+  return { ...row, decision: raw === null || raw === undefined ? null : parseDetails(raw) };
 }
 
 function toFixRow(row: FixRow): FixRow {
@@ -446,7 +454,7 @@ export class PgTrackerStore implements TrackerStore {
       SELECT * FROM trackers.conditions
       WHERE tracker_id = ${trackerId} AND rule = ${rule} AND closed_at IS NULL
     `;
-    return row ?? null;
+    return row ? toConditionRow(row) : null;
   }
 
   async openCondition(input: {
@@ -455,13 +463,15 @@ export class PgTrackerStore implements TrackerStore {
     priority: AlertPriority;
     openedAt: Date;
     openedFixId: string | null;
+    decision?: Record<string, unknown> | null;
   }): Promise<ConditionRow> {
+    const decision = input.decision ? this.sql.json(input.decision as postgres.JSONValue) : null;
     const [row] = await this.sql<ConditionRow[]>`
-      INSERT INTO trackers.conditions (tracker_id, rule, priority, opened_at, opened_fix_id)
-      VALUES (${input.trackerId}, ${input.rule}, ${input.priority}, ${input.openedAt}, ${input.openedFixId})
+      INSERT INTO trackers.conditions (tracker_id, rule, priority, opened_at, opened_fix_id, decision)
+      VALUES (${input.trackerId}, ${input.rule}, ${input.priority}, ${input.openedAt}, ${input.openedFixId}, ${decision})
       RETURNING *
     `;
-    return row!;
+    return toConditionRow(row!);
   }
 
   async markAnnounced(conditionId: string, at: Date, fixId?: string | null): Promise<void> {
@@ -491,11 +501,12 @@ export class PgTrackerStore implements TrackerStore {
   }
 
   async listConditions(query: ConditionQuery): Promise<ConditionRow[]> {
-    return this.sql<ConditionRow[]>`
+    const rows = await this.sql<ConditionRow[]>`
       SELECT * FROM trackers.conditions
       ${query.openOnly ? this.sql`WHERE closed_at IS NULL` : this.sql``}
       ORDER BY opened_at DESC
       LIMIT ${query.limit}
     `;
+    return rows.map(toConditionRow);
   }
 }
