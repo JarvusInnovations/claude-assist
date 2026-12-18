@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-stranger-ping-with-owner, trackers-weak-trailing-own-fix]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 302
 ---
 
 # Plan: Test a stranger's ping against the newest own fix before opening
@@ -58,26 +59,28 @@ own fix still closes `stranger-ping`), re-announcement, `missing`, `stale`,
 
 ## Validation
 
-- [ ] Spec change merged with the code, in this one PR.
-- [ ] Stale median, synthetic coordinates: three own fixes at an old place,
+- [x] Spec change merged with the code, in this one PR.
+- [x] Stale median, synthetic coordinates: three own fixes at an old place,
       the two newest own fixes 500 m away, a strong other fix a meter from
       those two 22 minutes later: no condition opens and no phone is asked.
-- [ ] Theft: the same anchor and newest own fix, a stranger's fix 500 m from
+- [x] Theft: the same anchor and newest own fix, a stranger's fix 500 m from
       both: it opens, and its `decision` names the newest own fix and the
       distance it failed.
-- [ ] Stale newest own fix: the newest own fix older than `newestOwnMinutes`
+- [x] Stale newest own fix: the newest own fix older than `newestOwnMinutes`
       before the fix: it opens, `decision` says too old; with
       `newestOwnMinutes` raised it does not.
-- [ ] Weak newest own fix: a weak trailing own fix at the new place and the
-      stranger's fix beside it: it opens, `decision` says weak trailing; with
-      `ignoreWeakOwnFixes: false` it does not.
-- [ ] Ask with no answer: the opening message says the phone did not answer,
+- [x] Weak newest own fix: a weak trailing own fix at the new place and the
+      stranger's fix beside it: it opens, the test passes over the weak fix to
+      the newest one that is not (`decision.newest_own.passed_over_weak: 1`);
+      with `ignoreWeakOwnFixes: false` it does not open. With every own fix
+      read weak trailing, none counts (`reason: weak-trailing`).
+- [x] Ask with no answer: the opening message says the phone did not answer,
       and `decision.ask` records it.
-- [ ] `newestOwnMinutes` in `defaults` and in a tracker entry accepts a
+- [x] `newestOwnMinutes` in `defaults` and in a tracker entry accepts a
       positive number and rejects zero, negatives and non-numbers.
-- [ ] Migration applies on a fresh database (the Postgres integration tests,
+- [x] Migration applies on a fresh database (the Postgres integration tests,
       where a database is available).
-- [ ] Every CI step passes locally: the package builds in CI order through the
+- [x] Every CI step passes locally: the package builds in CI order through the
       server, `type-check:axi`, `check:skills`, `bun run test`.
 
 ## Risks / unknowns
@@ -88,4 +91,36 @@ own fix still closes `stranger-ping`), re-announcement, `missing`, `stale`,
 
 ## Notes
 
+### How the boxes were proven
+
+- `src/newest-own-fix.test.ts`: the moved-with-owner, theft, away-from-both,
+  too-old, weak trailing and never-closes cases through the engine, and the
+  pure helpers (`newestCountedOwnFix`, `newestOwnTest`) for no own fix, every
+  own fix weak trailing, and accuracy not read.
+- `src/location-asks.test.ts`: the no-answer line and `decision.ask`; an
+  answered ask opens without the line.
+- `src/rules.test.ts`: `newestOwnMinutes` parsing; the two tests that spell
+  out every default gained it.
+- `src/migration-006.integration.test.ts`, with the other Postgres files,
+  against a throwaway Postgres 16: 315 pass in the package. CI does not set
+  `TRACKERS_TEST_DATABASE_URL`, so there they skip.
+- CI steps one at a time: every package build in CI order through the server,
+  `type-check:axi`, `check:skills`, `bun run test` from the root: all pass.
+
+### Decisions
+
+- The test runs after the anchor test and before the with-owner test, so a
+  fix it keeps quiet asks no phone and costs no hold.
+- O is the own fix read for the anchor (up to `anchorFetchCount`), so it is
+  the same set the anchor judges weak fixes against.
+- The age is `F.fix_at - O.fix_at`; an own fix after F (not possible while F
+  is the newest fix) would count.
+- `askFirst` now returns its verdict with an `AskOutcome`; the re-announce
+  path ignores the outcome. The no-answer line reads the condition's
+  `decision`, so a retried opening notification still carries it.
+- `migration-005.integration.test.ts` asserted 005 was the last migration;
+  it now asserts 005 was applied.
+
 ## Follow-ups
+
+- None. The admin UI does not show `decision`; the API returns it.
