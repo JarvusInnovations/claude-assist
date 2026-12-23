@@ -1086,7 +1086,7 @@ export class InventoryPipeline {
     const item = await this.store.getItem(itemUlid);
     if (!item) return null;
 
-    const hasAny =
+    const hasCorrection =
       input.on_hand_fraction !== undefined ||
       input.units_total !== undefined ||
       input.units_remaining !== undefined ||
@@ -1095,13 +1095,28 @@ export class InventoryPipeline {
       input.opened_at !== undefined ||
       input.shelf_life_class !== undefined ||
       input.needs_info !== undefined ||
-      input.product_ulid !== undefined ||
-      input.notes !== undefined;
-    if (!hasAny) throw new ReconcileValidationError('reconcile needs at least one field');
+      input.product_ulid !== undefined;
+    if (!hasCorrection && input.notes === undefined) {
+      throw new ReconcileValidationError('reconcile needs at least one field');
+    }
 
     if (isTerminal(item.state) && input.state === undefined) {
+      // A notes-only patch carries no quantity, state, clock, or identity claim,
+      // so it cannot contradict the terminal state — annotate in place rather
+      // than forcing a resurrect → annotate → re-close cycle that never
+      // happened. Closeout is often exactly when the useful fact is learned.
+      // Nothing but the audit line moves: no closed_at clear, no eat_by
+      // re-derivation.
+      if (!hasCorrection && input.notes?.trim()) {
+        const summary = `reconciled ${localToday(this.ownerTz.zone, this.now())}: no-op — ${input.notes}`;
+        const annotated = await this.store.updateItemState(item.ulid, {
+          state: item.state,
+          notes: item.notes ? `${item.notes}\n${summary}` : summary,
+        });
+        return annotated ? this.viewOf(annotated) : null;
+      }
       throw new ReconcileValidationError(
-        `item is ${item.state} (terminal) — pass state: 'stocked'|'open' to resurrect it as part of the correction`
+        `item is ${item.state} (terminal) — pass state: 'stocked'|'open' to resurrect it as part of the correction (a notes-only recount needs no state)`
       );
     }
     const state: InventoryState = input.state ?? item.state;

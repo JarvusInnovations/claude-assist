@@ -2407,6 +2407,8 @@ var INVENTORY_HELP = `kitchen-axi inventory <subcommand> [args] [--json-out[=pat
   opened clock. Never pre-log planned consumption (e.g. a batch-day run that
   hasn't happened); log events when they actually happen and recount when
   reality disagrees.
+  A --notes-only recount is the one write a finished/tossed/dismissed item
+  accepts without --state: it appends the note and changes nothing else.
 
   RECOUNT IS NOT HOW YOU LOG EATING A MEASURED AMOUNT. 'recount --fraction F'
   is an OBSERVATION ("I looked and it's actually 75% full") \u2014 it carries no
