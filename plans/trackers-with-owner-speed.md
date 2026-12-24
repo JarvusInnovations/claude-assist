@@ -1,9 +1,10 @@
 ---
-status: in-progress
+status: done
 depends: [trackers-stranger-ping-with-owner]
 specs:
   - specs/modules/trackers.md
 issues: []
+pr: 303
 ---
 
 # Plan: Speed-scaled with-owner test, one push per event, moves as notices
@@ -50,20 +51,20 @@ handling, reporter identity. No migration: every input is already stored.
 
 ## Validation
 
-- [ ] A driving phone (reported speed, or neighbor-derived) keeps a report
+- [x] A driving phone (reported speed, or neighbor-derived) keeps a report
       hundreds of meters off quiet; the same report beside a phone at rest
       still opens, exactly as before.
-- [ ] dt beyond `withOwnerSpeedSeconds` accrues at `withOwnerSpeed`; the cap
+- [x] dt beyond `withOwnerSpeedSeconds` accrues at `withOwnerSpeed`; the cap
       holds; a neighbor more than 10 minutes off gives a speed of 0.
-- [ ] The answering position in `askFirst` uses the same allowance.
-- [ ] Three trackers opening off one report send one interrupt naming all
+- [x] The answering position in `askFirst` uses the same allowance.
+- [x] Three trackers opening off one report send one interrupt naming all
       three; a far-apart pair sends two; a failed grouped push leaves all
       unannounced and retries.
-- [ ] A move goes at `notice`; the first open keeps `interrupt`.
-- [ ] Rules file: defaults with the settings absent, set per tracker and in
+- [x] A move goes at `notice`; the first open keeps `interrupt`.
+- [x] Rules file: defaults with the settings absent, set per tracker and in
       `defaults`, bad values rejected.
-- [ ] Package tests and the build (tsc) pass.
-- [ ] A local replay of the car trip's stored data turns the 16 false pushes
+- [x] Package tests and the build (tsc) pass.
+- [x] A local replay of the car trip's stored data turns the 16 false pushes
       into zero or near zero.
 
 ## Risks / unknowns
@@ -75,3 +76,13 @@ handling, reporter identity. No migration: every input is already stored.
   part of `conditions.ts`; whichever lands second rebases.
 
 ## Notes
+
+- Replay of the car trip's stored data through the engine (local, not in the
+  repo): `main` sends 14 tracker pushes (8 interrupt, 6 notice), matching what
+  was sent; this branch sends 0. With the speed scaling off, grouping and
+  notice moves alone give 11 (3 interrupt, 8 notice).
+- Grouping is limited to `stranger-ping`: it is the only rule whose opens
+  come off a stranger's report. `evaluateNow` grouped nothing before, so the
+  batch is new, not an extension of an existing mechanism.
+- A location position carries no neighbor (the location contract hands out
+  one position per device near a time), so its speed is its `speed_mps` or 0.
