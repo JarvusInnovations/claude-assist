@@ -114,7 +114,7 @@ describe('stranger-ping', () => {
     expect(store.conditions.filter((c) => !c.closed_at)).toHaveLength(0);
   });
 
-  it('re-announces at interrupt only when a later other fix is beyond ceilingMeters from the one last announced', async () => {
+  it('re-announces, at notice, only when a later other fix is beyond ceilingMeters from the one last announced', async () => {
     const { sent, fix, run } = await setup();
     await fix(0, 0, OWN);
     await fix(1, 500, STRANGER);
@@ -128,17 +128,17 @@ describe('stranger-ping', () => {
     await fix(3, 590, STRANGER); // 90 m from the announced fix (at 500): yes
     await run(3);
     expect(sent).toHaveLength(2);
-    expect(sent[1]).toMatchObject({ priority: 'interrupt', title: 'EXAMPLE bag: reported again, moved, 590 m from its anchor' });
+    expect(sent[1]).toMatchObject({ priority: 'notice', title: 'EXAMPLE bag: reported again, moved, 590 m from its anchor' });
 
     await fix(4, 640, STRANGER); // 50 m from the fix now last announced (590): no
     await run(4);
     expect(sent).toHaveLength(2);
 
-    // A reminder in between is a notice, never another interrupt.
+    // A reminder in between is a notice, never another interrupt: only the open was one.
     await run(27);
     expect(sent).toHaveLength(3);
     expect(sent[2]!.priority).toBe('notice');
-    expect(sent.filter((s) => s.priority === 'interrupt')).toHaveLength(2);
+    expect(sent.filter((s) => s.priority === 'interrupt')).toHaveLength(1);
   });
 
   it('ceilingMeters is set per tracker or in defaults', async () => {
@@ -485,12 +485,13 @@ describe('stranger-ping closes when later fixes are back at the anchor', () => {
     expect(pings()[0]!.closed_at).toBeNull();
     // Unchanged: 480 m from the fix last announced, so it is announced as a move.
     expect(sent).toHaveLength(2);
-    expect(sent[1]).toMatchObject({ priority: 'interrupt', title: 'EXAMPLE bag: reported again, moved, 20 m from its anchor' });
+    expect(sent[1]).toMatchObject({ priority: 'notice', title: 'EXAMPLE bag: reported again, moved, 20 m from its anchor' });
     await fix(3, 30, STRANGER);
     await run(3);
     expect(pings()[0]!.closed_at).toEqual(at(3));
     expect(sent).toHaveLength(3);
-    expect(sent.filter((x) => x.priority === 'notice')).toHaveLength(1);
+    // The move and the close are notices.
+    expect(sent.filter((x) => x.priority === 'notice')).toHaveLength(2);
     expect(sent[2]).toMatchObject({
       priority: 'notice',
       title: 'EXAMPLE bag: reported back within 105 m of its anchor by another phone',

@@ -72,6 +72,14 @@ export function parseRules(doc: unknown): Rules {
       DEFAULT_RULES_DEFAULTS.withOwnerMinutes,
     withOwnerSpeed:
       optPositive(defaultsRaw.withOwnerSpeed, 'defaults.withOwnerSpeed') ?? DEFAULT_RULES_DEFAULTS.withOwnerSpeed,
+    withOwnerSpeedFactor:
+      optNum(defaultsRaw.withOwnerSpeedFactor, 'defaults.withOwnerSpeedFactor', 0) ??
+      DEFAULT_RULES_DEFAULTS.withOwnerSpeedFactor,
+    withOwnerSpeedCap:
+      optPositive(defaultsRaw.withOwnerSpeedCap, 'defaults.withOwnerSpeedCap') ?? DEFAULT_RULES_DEFAULTS.withOwnerSpeedCap,
+    withOwnerSpeedSeconds:
+      optNum(defaultsRaw.withOwnerSpeedSeconds, 'defaults.withOwnerSpeedSeconds', 0) ??
+      DEFAULT_RULES_DEFAULTS.withOwnerSpeedSeconds,
     withOwnerHoldMinutes:
       optNum(defaultsRaw.withOwnerHoldMinutes, 'defaults.withOwnerHoldMinutes', 0) ??
       DEFAULT_RULES_DEFAULTS.withOwnerHoldMinutes,
@@ -113,6 +121,9 @@ export function parseRules(doc: unknown): Rules {
       const withOwnerMeters = optPositive(t.withOwnerMeters, `${where}.withOwnerMeters`);
       const withOwnerMinutes = optPositive(t.withOwnerMinutes, `${where}.withOwnerMinutes`);
       const withOwnerSpeed = optPositive(t.withOwnerSpeed, `${where}.withOwnerSpeed`);
+      const withOwnerSpeedFactor = optNum(t.withOwnerSpeedFactor, `${where}.withOwnerSpeedFactor`, 0);
+      const withOwnerSpeedCap = optPositive(t.withOwnerSpeedCap, `${where}.withOwnerSpeedCap`);
+      const withOwnerSpeedSeconds = optNum(t.withOwnerSpeedSeconds, `${where}.withOwnerSpeedSeconds`, 0);
       const withOwnerHoldMinutes = optNum(t.withOwnerHoldMinutes, `${where}.withOwnerHoldMinutes`, 0);
       const withOwnerAsk = optBool(t.withOwnerAsk, `${where}.withOwnerAsk`);
       trackers.push({
@@ -136,6 +147,9 @@ export function parseRules(doc: unknown): Rules {
         ...(withOwnerMeters !== undefined ? { withOwnerMeters } : {}),
         ...(withOwnerMinutes !== undefined ? { withOwnerMinutes } : {}),
         ...(withOwnerSpeed !== undefined ? { withOwnerSpeed } : {}),
+        ...(withOwnerSpeedFactor !== undefined ? { withOwnerSpeedFactor } : {}),
+        ...(withOwnerSpeedCap !== undefined ? { withOwnerSpeedCap } : {}),
+        ...(withOwnerSpeedSeconds !== undefined ? { withOwnerSpeedSeconds } : {}),
         ...(withOwnerHoldMinutes !== undefined ? { withOwnerHoldMinutes } : {}),
         ...(withOwnerAsk !== undefined ? { withOwnerAsk } : {}),
       });

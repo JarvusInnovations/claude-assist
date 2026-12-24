@@ -6,7 +6,7 @@ import { TrackerPoller } from './poller.js';
 import { parseRules } from './rules-file.js';
 import { HOUR, at, north, silentLog } from './test-helpers.js';
 import type { ProviderTracker, Rules, TrackerProvider, TrackerRuleEntry } from './types.js';
-import { ownerPhones, withOwnerVerdict } from './with-owner.js';
+import { ownerPhones, phoneSpeedAt, withOwnerAllowance, withOwnerVerdict } from './with-owner.js';
 
 const OWN = 'fake-own-phone';
 const STRANGER = 'fake-stranger-phone';
@@ -273,7 +273,7 @@ describe('stranger-ping with the owner: an open condition', () => {
     expect(sent).toHaveLength(1);
     await run(after(F2, 5 * MINUTE));
     expect(sent).toHaveLength(2);
-    expect(sent[1]).toMatchObject({ priority: 'interrupt', title: 'EXAMPLE bag: reported again, moved, 1520 m from its anchor' });
+    expect(sent[1]).toMatchObject({ priority: 'notice', title: 'EXAMPLE bag: reported again, moved, 1520 m from its anchor' });
     expect(openPings()).toHaveLength(1);
   });
 
@@ -297,12 +297,168 @@ describe('stranger-ping with the owner: an open condition', () => {
   });
 });
 
+describe('stranger-ping with the owner: the phone’s speed', () => {
+  /** The owner's phone's own position, with the speed the phone reported when given. */
+  async function speedFix(s: Awaited<ReturnType<typeof setup>>, when: Date, meters: number, speed?: number) {
+    return s.store.insertFix(
+      s.phone.id,
+      {
+        at: when,
+        latitude: north(meters),
+        longitude: 0,
+        accuracyMeters: 10,
+        reportedBy: OWN,
+        details: speed === undefined ? {} : { speed },
+      },
+      when
+    );
+  }
+
+  it('driving: a report 900 m from a phone position 30 s off, the phone doing 30 m/s, stays quiet', async () => {
+    const s = await setup();
+    // 75 + max(5, 1.5 * 30) * 30 = 1425 m allowed
+    await speedFix(s, after(F, -30 * SECOND), 1700, 30);
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    await s.run(after(F, 30 * MINUTE));
+    expect(s.pings()).toHaveLength(0);
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it('driving: with no reported speed, the speed comes from the phone’s neighboring position', async () => {
+    const s = await setup();
+    await speedFix(s, after(F, -90 * SECOND), -100); // 1800 m in the 60 s before: 30 m/s
+    await speedFix(s, after(F, -30 * SECOND), 1700);
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    await s.run(after(F, 30 * MINUTE));
+    expect(s.pings()).toHaveLength(0);
+  });
+
+  it('a phone at rest: the same far report still opens, exactly as before', async () => {
+    for (const reported of [0, undefined]) {
+      const s = await setup();
+      // At rest: reported 0, or a neighbor at the same spot 2 minutes earlier.
+      if (reported === undefined) await speedFix(s, after(F, -150 * SECOND), 1700);
+      await speedFix(s, after(F, -30 * SECOND), 1700, reported);
+      await s.tagFix(F, 800, STRANGER);
+      await s.run(after(F, 5 * MINUTE)); // past the hold: the phone has nothing after F
+      expect(s.pings()).toHaveLength(1); // 75 + 5 * 30 = 225 m allowed; 900 m off
+      expect(s.sent[0]!.priority).toBe('interrupt');
+    }
+  });
+
+  it('a neighbor more than 10 minutes off says nothing: the test is the flat one', async () => {
+    const s = await setup();
+    await speedFix(s, after(F, -11 * MINUTE - 30 * SECOND), -18_000);
+    await speedFix(s, after(F, -30 * SECOND), 1700);
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(after(F, 5 * MINUTE));
+    expect(s.pings()).toHaveLength(1);
+  });
+
+  it('withOwnerSpeedFactor: 0 or withOwnerSpeedSeconds: 0 leaves the flat test', async () => {
+    for (const entry of [{ withOwnerSpeedFactor: 0 }, { withOwnerSpeedSeconds: 0 }]) {
+      const s = await setup(entry);
+      await speedFix(s, after(F, -30 * SECOND), 1700, 30);
+      await s.tagFix(F, 800, STRANGER);
+      await s.run(after(F, 5 * MINUTE));
+      expect(s.pings()).toHaveLength(1);
+    }
+  });
+
+  it('a driving phone closes an open stranger-ping on the next report beside it', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    expect(s.openPings()).toHaveLength(1);
+    const F2 = at(2);
+    await speedFix(s, after(F2, 20 * SECOND), 2400, 28);
+    await s.tagFix(F2, 1800, STRANGER); // 600 m from the phone; 75 + 42 * 20 = 915 m allowed
+    await s.run(after(F2, 20 * SECOND));
+    expect(s.openPings()).toHaveLength(0);
+    expect(s.sent.at(-1)!.title).toBe('EXAMPLE bag: reported next to one of your own phones');
+  });
+});
+
+describe('withOwnerAllowance and phoneSpeedAt', () => {
+  const settings = {
+    withOwnerMeters: 75,
+    withOwnerSpeed: 5,
+    withOwnerSpeedFactor: 1.5,
+    withOwnerSpeedCap: 45,
+    withOwnerSpeedSeconds: 120,
+  };
+  const pos = (id: string, when: Date, meters: number, speed?: number | null) => ({
+    tracker_id: id,
+    fix_at: when,
+    latitude: north(meters),
+    longitude: 0,
+    ...(speed !== undefined ? { speed } : {}),
+  });
+
+  it('a phone at rest gives exactly the flat allowance', () => {
+    for (const dt of [0, 10, 120, 600]) {
+      expect(withOwnerAllowance(settings, dt, 0)).toEqual({ meters: 75 + 5 * dt, rateMetersPerSecond: 5 });
+    }
+  });
+
+  it('a slow phone never lowers the rate below withOwnerSpeed', () => {
+    expect(withOwnerAllowance(settings, 60, 2).rateMetersPerSecond).toBe(5);
+  });
+
+  it('scales with the phone’s speed for the first withOwnerSpeedSeconds, then accrues at withOwnerSpeed', () => {
+    expect(withOwnerAllowance(settings, 30, 30)).toEqual({ meters: 75 + 45 * 30, rateMetersPerSecond: 45 });
+    expect(withOwnerAllowance(settings, 120, 30).meters).toBeCloseTo(75 + 45 * 120, 9);
+    // 200 s: 120 s at 45 m/s and the other 80 s at 5 m/s.
+    expect(withOwnerAllowance(settings, 200, 30).meters).toBeCloseTo(75 + 45 * 120 + 5 * 80, 9);
+  });
+
+  it('caps the phone’s speed at withOwnerSpeedCap', () => {
+    expect(withOwnerAllowance(settings, 10, 100)).toEqual({ meters: 75 + 67.5 * 10, rateMetersPerSecond: 67.5 });
+    expect(withOwnerAllowance(settings, 10, 45)).toEqual(withOwnerAllowance(settings, 10, 100));
+  });
+
+  it('phoneSpeedAt: the reported speed first, else the nearest neighbor of the same phone within 10 minutes, else 0', () => {
+    const p = pos('p', F, 0);
+    expect(phoneSpeedAt(pos('p', F, 0, 12), [pos('p', after(F, 60 * SECOND), 6000)])).toBe(12);
+    // A reported 0 is a speed: the phone said it was still.
+    expect(phoneSpeedAt(pos('p', F, 0, 0), [pos('p', after(F, 60 * SECOND), 6000)])).toBe(0);
+    // Unknown (null) falls back to the neighbor: the nearer one, before or after.
+    const near = phoneSpeedAt(pos('p', F, 0, null), [
+      pos('p', after(F, -5 * MINUTE), -9000),
+      pos('p', after(F, 60 * SECOND), 1200),
+    ]);
+    expect(near).toBeCloseTo(20, 1);
+    // Another phone's position is never a neighbor.
+    expect(phoneSpeedAt(p, [pos('q', after(F, 60 * SECOND), 1200)])).toBe(0);
+    // Beyond 10 minutes, or none at all.
+    expect(phoneSpeedAt(p, [pos('p', after(F, 11 * MINUTE), 9000)])).toBe(0);
+    expect(phoneSpeedAt(p, [p])).toBe(0);
+  });
+
+  it('withOwnerVerdict carries the rate it used', () => {
+    const fix = { fix_at: F, latitude: north(800), longitude: 0, observed_at: F };
+    const v = withOwnerVerdict(
+      fix,
+      [{ id: 'p', last_fix_at: after(F, 20 * SECOND) }],
+      [pos('p', after(F, 20 * SECOND), 1400, 30)],
+      { ...settings, withOwner: true, withOwnerMinutes: 15, withOwnerHoldMinutes: 5 },
+      F
+    );
+    expect(v).toMatchObject({ kind: 'with', rateMetersPerSecond: 45, dtSeconds: 20 });
+  });
+});
+
 describe('withOwnerVerdict and ownerPhones', () => {
   const settings = {
     withOwner: true,
     withOwnerMeters: 75,
     withOwnerMinutes: 15,
     withOwnerSpeed: 5,
+    withOwnerSpeedFactor: 1.5,
+    withOwnerSpeedCap: 45,
+    withOwnerSpeedSeconds: 120,
     withOwnerHoldMinutes: 5,
   };
   const fix = { fix_at: F, latitude: north(800), longitude: 0, observed_at: F };

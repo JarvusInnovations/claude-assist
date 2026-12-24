@@ -275,7 +275,8 @@ poll.
   `"strangerPing": false`, and `ceilingMeters` and `anchorFixes` are set per
   tracker or in `defaults`. While it is open, an other fix farther than
   `ceilingMeters` from the fix last announced is announced again at
-  `interrupt`, because the thing is moving. The body adds the distance from the
+  `notice`, because the thing is moving: the open already earned the
+  interrupt, and a moving thing reports again every poll. The body adds the distance from the
   anchor (from the fix's tested point), the bound the fix was tested against,
   how far the fix was moved for the phone's motion when it was, the anchor's
   radius (`anchor ±N m`), and the anchor's age, which is the age of the newest own fix
@@ -412,10 +413,44 @@ poll.
     position P nearest in time to F (before or after), with
     `dt = |F.fix_at - P.fix_at|` in seconds. The tracker is with the owner when,
     for some phone, `dt <= withOwnerMinutes * 60` and
-    `distance(P, F) <= withOwnerMeters + withOwnerSpeed * dt`. Defaults:
-    `withOwnerMeters` 75 (the default `ceilingMeters`), `withOwnerMinutes` 15,
-    `withOwnerSpeed` 5 meters per second. Plain distance, no allowance for
-    accuracy.
+    `distance(P, F) <= allowance(dt)`, where
+
+    ```
+    rate         = max(withOwnerSpeed, withOwnerSpeedFactor * min(phoneSpeed, withOwnerSpeedCap))
+    allowance(dt) = withOwnerMeters
+                  + rate * min(dt, withOwnerSpeedSeconds)
+                  + withOwnerSpeed * max(0, dt - withOwnerSpeedSeconds)
+    ```
+
+    Defaults: `withOwnerMeters` 75 (the default `ceilingMeters`),
+    `withOwnerMinutes` 15, `withOwnerSpeed` 5 meters per second,
+    `withOwnerSpeedFactor` 1.5, `withOwnerSpeedCap` 45 meters per second,
+    `withOwnerSpeedSeconds` 120. Plain distance, no allowance for accuracy.
+  - **The phone's speed.** A phone in a moving car covers 30 meters a second,
+    so a stranger's report a few tens of seconds off from the phone's position
+    lands hundreds of meters from it, far outside 5 meters a second of travel.
+    On a car trip, trackers riding with the owner raised 16 false pushes this
+    way. So the travel rate scales with how fast the phone itself was going
+    around P, `phoneSpeed` in meters per second:
+    - P's own reported speed when it carries one: `speed` in a vendor phone
+      fix's `details` when 0 or more, or a location position's `speed_mps`.
+    - Otherwise, for a vendor phone fix, the distance between P and that
+      phone's stored fix nearest in time to P (before or after, not P itself)
+      over the time between them, when that is more than 0 and at most 10
+      minutes.
+    - Otherwise 0, and the test is exactly the flat `withOwnerMeters +
+      withOwnerSpeed * dt`. A location position carries no neighbor (the
+      location module hands out one position per device near a time), so
+      one with no `speed_mps` has a speed of 0.
+
+    The scaled rate covers only the first `withOwnerSpeedSeconds` of `dt`: a
+    speed is true around the moment it was taken, not for the next quarter of
+    an hour. Any `dt` beyond that accrues at `withOwnerSpeed`. A phone at rest
+    has a speed of 0, so for it the test is as before: a far report still
+    fails. The cap keeps a GPS glitch from opening the window wide. The cost:
+    a tracker left behind as the owner drives off is taken for with the owner
+    if a stranger reports it in the first minute or two, while the allowance
+    still covers the gap; the next report alarms as usual.
   - **The hold.** When the test fails but a phone was live just before F, a
     fresher position from it may be about to arrive. A phone is **pending** for
     F when it has a position no more than `withOwnerMinutes` before F and none
@@ -438,9 +473,12 @@ poll.
     hold never closes anything.
   - Nothing else changes: the anchor, the other two closes, `missing`, `stale`
     and `left-zone` are as above. `withOwner: false` turns all of this off.
-    `withOwner`, `withOwnerMeters`, `withOwnerMinutes`, `withOwnerSpeed` (each
-    a number above 0) and `withOwnerHoldMinutes` (0 or more) are set per
-    tracker or in `defaults`.
+    `withOwner`, `withOwnerMeters`, `withOwnerMinutes`, `withOwnerSpeed`,
+    `withOwnerSpeedCap` (each a number above 0), `withOwnerHoldMinutes`,
+    `withOwnerSpeedFactor` and `withOwnerSpeedSeconds` (each 0 or more) are
+    set per tracker or in `defaults`. `withOwnerSpeedFactor: 0` or
+    `withOwnerSpeedSeconds: 0` turns the phone's speed off and leaves the
+    flat test.
   - **The owner's own devices.** When the location module is present
     (`specs/modules/location.md`), every device registered there is one of the
     owner's phones in this test, for every provider's trackers, next to that
@@ -463,6 +501,9 @@ poll.
        opens nor re-announces on F.
     3. When a position answering one of F's requests is stored, the module
        evaluates that tracker at once and does not wait for the next poll.
+       Every tracker that request was made for is evaluated together, in one
+       evaluation, so the pushes they raise can be grouped (see "One push per
+       event" below).
     4. When every request for F is answered or has timed out, the outcome
        stands. An answering position is tested itself, with the same formula
        and `dt` from F's `fix_at` to its `at`, next to the nearest-in-time
@@ -475,8 +516,10 @@ poll.
        the hold is what it was without asking, on the vendor's reporting
        devices and `withOwnerHoldMinutes`.
     5. The module sets a one-shot timer for the end of the request's pending
-       time and evaluates the tracker then. A restart loses the timer and
-       nothing else: the asks are rows, and the next poll evaluates with them.
+       time and evaluates the tracker then. Trackers whose timers end at the
+       same moment share one timer and one evaluation. A restart loses the
+       timer and nothing else: the asks are rows, and the next poll evaluates
+       with them.
 
     The cost: with a device registered and reachable, an alarm on a tracker
     that really left without the owner is late by the time the phone takes to
@@ -484,6 +527,28 @@ poll.
     `requestSeconds` at most when the phone does not answer.
     `withOwnerAsk: false`, per tracker or in `defaults`, turns asking off and
     leaves the registered devices in the test.
+- **One push per event.** Several trackers carried together are heard by the
+  same stranger's phone at the same moment, and each would raise its own
+  `stranger-ping`. On that car trip, three trackers in one car alarmed
+  separately off one report. So within one evaluation, the `stranger-ping`
+  pushes for an open (or the retry of an open not yet announced) and for a
+  move are gathered and grouped by the fix each is about. Two fixes are one
+  event when they have the same reporter and the same fix time, or when their
+  fix times are within 60 seconds of each other and their positions within
+  `withOwnerMeters` of each other (the smaller of the two trackers' values).
+  Grouping is transitive: a fix that is one event with either of two others
+  joins both. A group of one sends the push it would have sent alone. A larger
+  group sends one push that names every tracker in it, at the highest
+  priority any of them would have had (an open's `interrupt` outranks a
+  move's `notice`), with one paragraph per tracker in the body (what its own
+  push would have said) and the map link of the first tracker at that
+  priority. The title is `A, B and C: another phone reported them away from
+  their anchors`, or `A and B: reported again, moved, away from their
+  anchors` when every one is a move. Conditions still open, announce and
+  close per tracker: only the push is shared, and when it is sent every
+  tracker in it is marked announced; when it fails, none is, and each is
+  retried on the next evaluation as before. Closes and reminders are not
+  grouped.
 - **`missing: true`** on a tracker's entry marks a thing known to be gone. Every
   new fix on it is announced once at `interrupt`, whoever reported it and
   wherever it is, and that is its only alert. A missing tracker raises no
@@ -559,7 +624,8 @@ The rules file is instance data and lives outside this repository. An
     "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3,
     "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10,
     "weakWindowMinutes": 30, "movingSpeed": 1, "withOwner": true, "withOwnerMeters": 75,
-    "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerHoldMinutes": 5
+    "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerSpeedFactor": 1.5,
+    "withOwnerSpeedCap": 45, "withOwnerSpeedSeconds": 120, "withOwnerHoldMinutes": 5
   }
 }
 ```

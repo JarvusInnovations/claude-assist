@@ -7,5 +7,5 @@
     { "match": { "name": "EXAMPLE suitcase" }, "strangerPing": false },
     { "match": { "name": "EXAMPLE scooter" }, "missing": true }
   ],
-  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150, "ceilingMeters": 75, "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3, "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10, "weakWindowMinutes": 30, "movingSpeed": 1, "withOwner": true, "withOwnerMeters": 75, "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerHoldMinutes": 5, "withOwnerAsk": true }
+  "defaults": { "remindHours": 24, "defaultAccuracyMeters": 150, "ceilingMeters": 75, "anchorFixes": 5, "closeFixes": 2, "clusterMeters": 150, "breakRun": 3, "ignoreWeakOwnFixes": true, "weakRssi": -88, "weakDropDb": 10, "weakWindowMinutes": 30, "movingSpeed": 1, "withOwner": true, "withOwnerMeters": 75, "withOwnerMinutes": 15, "withOwnerSpeed": 5, "withOwnerSpeedFactor": 1.5, "withOwnerSpeedCap": 45, "withOwnerSpeedSeconds": 120, "withOwnerHoldMinutes": 5, "withOwnerAsk": true }
 }

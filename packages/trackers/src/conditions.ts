@@ -25,12 +25,14 @@
  *     reporter, so it never opens or closes one, it is skipped when counting
  *     that run, and it is never the anchor. While open, an other fix farther
  *     than `ceilingMeters` from the fix last announced is announced again at
- *     interrupt: the thing is moving.
+ *     notice: the thing is moving, and the open already earned the interrupt.
  *   - With the owner (with-owner.ts): before stranger-ping opens or
  *     re-announces on an other fix, one of the owner's phones with a stored
  *     position plausibly next to that fix keeps it quiet, and closes one that
- *     is open. When none is, but a phone was live just before the fix, opening
- *     and re-announcing wait up to `withOwnerHoldMinutes` for a fresher phone
+ *     is open. The travel allowed scales with the phone's own speed around
+ *     its position for the first `withOwnerSpeedSeconds` of the gap. When
+ *     none is, but a phone was live just before the fix, opening and
+ *     re-announcing wait up to `withOwnerHoldMinutes` for a fresher phone
  *     position. The owner's phones are the provider's reporting devices plus,
  *     when the location module is present, every device registered there.
  *   - Asking first: when the test fails on a fix that would open or
@@ -39,6 +41,11 @@
  *     request is pending. An answer that passes the test keeps it quiet; an
  *     answer that does not opens at once, with no vendor hold; no answer at
  *     all leaves the hold as it was, on the vendor's reporting devices.
+ *   - One push per event: within one evaluation, the stranger-ping pushes for
+ *     an open or a move are gathered, and those whose fixes are the same
+ *     moment in the same place (groupPushEvents) go out as one push naming
+ *     every tracker, at the highest priority among them (groupMessage).
+ *     Conditions still open and announce per tracker.
  *   - `missing: true` on an entry marks a thing known to be gone. Its only
  *     alert is one interrupt per new fix. No stale, left-zone or stranger-ping
  *     is evaluated for it (any open one closes silently), and it never reminds.
@@ -68,6 +75,8 @@ import { anchorRadiusMeters, ceilingFor, fixBoundMeters, fixReach } from './boun
 import { isWeakTrailingOwnFix, weakFixSettings, type WeakFixSettings } from './weak-fix.js';
 import {
   ownerPhones,
+  PHONE_SPEED_NEIGHBOR_MS,
+  withOwnerAllowance,
   withOwnerSettings,
   withOwnerVerdict,
   type OwnerPhone,
@@ -237,6 +246,97 @@ interface Context {
   anchor?: AnchorInfo | null;
   back?: BackAtAnchor;
   withOwner?: WithOwnerClose;
+  /** The evaluation's gathered pushes (One push per event); absent sends at once. */
+  batch?: PendingPush[];
+  /** The fix a stranger-ping push is about, so it can be grouped with others. */
+  pushFix?: EventFix;
+  /** That tracker's `withOwnerMeters`: how near two fixes must be to be one event. */
+  eventMeters?: number;
+}
+
+/** What a fix needs to be compared with another for One push per event. */
+export type EventFix = Pick<FixRow, 'fix_at' | 'latitude' | 'longitude' | 'reported_by'>;
+
+/** A stranger-ping push held until the end of the evaluation. */
+interface PendingPush {
+  tracker: TrackerRow;
+  transition: 'open' | 'move';
+  input: NotifyInput;
+  fix: EventFix;
+  meters: number;
+  /** Mark the condition announced once the push went out. */
+  onSent: () => Promise<void>;
+}
+
+/** Two fixes this close in time (and in place) are one event. */
+export const EVENT_SECONDS = 60;
+
+/**
+ * Group fixes that are one event: the same reporter at the same fix time, or
+ * fix times within 60 seconds and positions within the smaller of the two
+ * `meters`. Transitive. Returns groups of indexes into `items`, each in the
+ * order given, the groups ordered by their first member.
+ */
+export function groupPushEvents(items: readonly { fix: EventFix; meters: number }[]): number[][] {
+  const parent = items.map((_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!;
+    return i;
+  };
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const a = items[i]!;
+      const b = items[j]!;
+      const dtMs = Math.abs(a.fix.fix_at.getTime() - b.fix.fix_at.getTime());
+      const sameReport = a.fix.reported_by !== null && a.fix.reported_by === b.fix.reported_by && dtMs === 0;
+      const together = dtMs <= EVENT_SECONDS * 1000 && haversineMeters(a.fix, b.fix) <= Math.min(a.meters, b.meters);
+      if (sameReport || together) {
+        const ri = find(i);
+        const rj = find(j);
+        if (ri !== rj) parent[Math.max(ri, rj)] = Math.min(ri, rj);
+      }
+    }
+  }
+  const groups = new Map<number, number[]>();
+  items.forEach((_, i) => {
+    const root = find(i);
+    const g = groups.get(root);
+    if (g) g.push(i);
+    else groups.set(root, [i]);
+  });
+  return [...groups.values()];
+}
+
+/** "A", "A and B", "A, B and C". */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/**
+ * One push for a group of stranger-ping pushes off one event. A group of one
+ * is its own push. A larger group names every tracker, goes at the highest
+ * priority among them, carries one paragraph per tracker (what its own push
+ * would have said) and the map link of the first tracker at that priority.
+ * Exported for tests.
+ */
+export function groupMessage(
+  members: readonly { tracker: Pick<TrackerRow, 'name'>; transition: 'open' | 'move'; input: NotifyInput }[]
+): NotifyInput {
+  if (members.length === 1) return members[0]!.input;
+  const priority: AlertPriority = members.some((m) => m.input.priority === 'interrupt') ? 'interrupt' : 'notice';
+  const lead = members.find((m) => m.input.priority === priority) ?? members[0]!;
+  const names = nameList(members.map((m) => m.tracker.name));
+  const title = members.every((m) => m.transition === 'move')
+    ? `${names}: reported again, moved, away from their anchors`
+    : `${names}: another phone reported them away from their anchors`;
+  const body = members.map((m) => `${m.input.title}. ${m.input.body}`).join('\n\n');
+  return {
+    priority,
+    title,
+    body,
+    ...(lead.input.url ? { url: lead.input.url, urlTitle: lead.input.urlTitle ?? 'Map of last fix' } : {}),
+  };
 }
 
 /** The reason the module gives the location module when it asks. */
@@ -307,12 +407,14 @@ export class ConditionEngine {
   ): Promise<EvaluationSummary> {
     const summary: EvaluationSummary = { opened: 0, closed: 0, reminded: 0, notified: 0 };
     const own = ownReporterIndex(await this.store.listOwnReporters());
+    const batch: PendingPush[] = [];
 
     for (const tracker of trackers) {
       if (only && !only.has(tracker.id)) continue;
       const entry = matchRule(tracker, rules);
       const missing = entry?.missing === true;
       const base = { now, rules, zoneName: null };
+      const pingBase: Context = { ...base, batch };
 
       // stale
       let stale: Desired = 'off';
@@ -356,14 +458,56 @@ export class ConditionEngine {
         withOwnerSettings(entry, rules.defaults),
         ownerPhones(tracker, trackers),
         own,
-        base,
+        pingBase,
         summary
       );
 
       // missing
       await this.missing(tracker, missing, base, summary);
     }
+    await this.flush(batch, summary);
     return summary;
+  }
+
+  /** Send the evaluation's gathered stranger-ping pushes, one per event. */
+  private async flush(batch: PendingPush[], summary: EvaluationSummary): Promise<void> {
+    for (const indexes of groupPushEvents(batch)) {
+      const members = indexes.map((i) => batch[i]!);
+      const input = groupMessage(members);
+      if (members.length > 1) {
+        this.log.info(
+          { trackers: members.map((m) => m.tracker.id), priority: input.priority },
+          'Trackers: one push for several trackers off one event'
+        );
+      }
+      if (await this.deliver(input, members[0]!.tracker, 'stranger-ping')) {
+        for (const m of members) await m.onSent();
+        summary.notified++;
+      }
+    }
+  }
+
+  /**
+   * Send a push now, or, for a stranger-ping push in an evaluation that
+   * gathers them, hold it for the end of the evaluation (flush).
+   */
+  private async send(
+    tracker: TrackerRow,
+    rule: RuleName,
+    transition: 'open' | 'move',
+    input: NotifyInput,
+    ctx: Context,
+    summary: EvaluationSummary,
+    onSent: () => Promise<void>
+  ): Promise<void> {
+    if (rule === 'stranger-ping' && ctx.batch && ctx.pushFix) {
+      ctx.batch.push({ tracker, transition, input, fix: ctx.pushFix, meters: ctx.eventMeters ?? 0, onSent });
+      return;
+    }
+    if (await this.deliver(input, tracker, rule)) {
+      await onSent();
+      summary.notified++;
+    }
   }
 
   /**
@@ -435,7 +579,7 @@ export class ConditionEngine {
     const reach = fixReach(newest, ceilingMeters);
     const bound = reach.boundMeters;
     const anchor = anchorPoint ? anchorInfo(anchorPoint, reach.point, bound, reach.movedMeters) : null;
-    const pingCtx: Context = { ...ctx, anchor };
+    const pingCtx: Context = { ...ctx, anchor, pushFix: newest, eventMeters: withOwner.withOwnerMeters };
     const withOwnerClose = (v: Extract<WithOwnerVerdict, { kind: 'with' }>): Context => ({
       ...ctx,
       withOwner: {
@@ -474,11 +618,16 @@ export class ConditionEngine {
         if (v.kind === 'with') return this.apply(tracker, 'stranger-ping', 'closed', withOwnerClose(v), summary);
         // Held for a fresher phone position, or for an answer: not yet.
         if (v.kind === 'hold') return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
-        if (await this.deliver(message('move', 'stranger-ping', tracker, open, pingCtx), tracker, 'stranger-ping')) {
-          await this.store.markAnnounced(open.id, ctx.now, newest.id);
-          summary.notified++;
-        }
-        return;
+        // A move is a notice (message()); the open already earned the interrupt.
+        return this.send(
+          tracker,
+          'stranger-ping',
+          'move',
+          message('move', 'stranger-ping', tracker, open, pingCtx),
+          pingCtx,
+          summary,
+          () => this.store.markAnnounced(open.id, ctx.now, newest.id)
+        );
       }
     }
     return this.apply(tracker, 'stranger-ping', 'keep', pingCtx, summary);
@@ -504,14 +653,26 @@ export class ConditionEngine {
   private async ownerEvidence(fix: FixRow, phones: TrackerRow[], settings: WithOwnerSettings): Promise<OwnerEvidence> {
     const windowMs = settings.withOwnerMinutes * 60_000;
     const t = fix.fix_at.getTime();
-    const vendorFixes =
+    // Read past the window by the neighbor limit, so a position near its edge
+    // still has a neighbor for the phone's speed (withOwnerVerdict keeps the
+    // test itself to the window).
+    const reachMs = windowMs + PHONE_SPEED_NEIGHBOR_MS;
+    const vendorFixes: PhonePosition[] =
       phones.length === 0
         ? []
-        : await this.store.fixesOfTrackersBetween(
-            phones.map((p) => p.id),
-            new Date(t - windowMs),
-            new Date(t + windowMs)
-          );
+        : (
+            await this.store.fixesOfTrackersBetween(
+              phones.map((p) => p.id),
+              new Date(t - reachMs),
+              new Date(t + reachMs)
+            )
+          ).map((f) => ({
+            tracker_id: f.tracker_id,
+            fix_at: f.fix_at,
+            latitude: f.latitude,
+            longitude: f.longitude,
+            speed: reportedSpeed(f.details),
+          }));
     const evidence: OwnerEvidence = { vendorPhones: phones, vendorFixes, devices: [], devicePhones: [], deviceFixes: [] };
     if (!this.location) return evidence;
     try {
@@ -520,7 +681,15 @@ export class ConditionEngine {
         const id = locationPhoneId(d.device_id);
         evidence.devicePhones.push({ id, last_fix_at: d.latest?.at ?? null });
         const p = await this.location.nearest(d.device_id, fix.fix_at, settings.withOwnerMinutes * 60);
-        if (p) evidence.deviceFixes.push({ tracker_id: id, fix_at: p.at, latitude: p.latitude, longitude: p.longitude });
+        if (p) {
+          evidence.deviceFixes.push({
+            tracker_id: id,
+            fix_at: p.at,
+            latitude: p.latitude,
+            longitude: p.longitude,
+            speed: p.speed_mps,
+          });
+        }
       }
     } catch (err) {
       this.log.warn({ err }, 'Trackers: could not read the location module; its devices are left out of this test');
@@ -615,11 +784,11 @@ export class ConditionEngine {
       if (!p) continue;
       const dtSeconds = Math.abs(p.at.getTime() - fix.fix_at.getTime()) / 1000;
       const distanceMeters = haversineMeters(p, fix);
-      if (
-        dtSeconds <= settings.withOwnerMinutes * 60 &&
-        distanceMeters <= settings.withOwnerMeters + settings.withOwnerSpeed * dtSeconds
-      ) {
-        return { kind: 'with', distanceMeters, dtSeconds, phoneAt: p.at };
+      // The same allowance as the plain test; an answering position has no
+      // neighbor at hand, so only its own reported speed scales it.
+      const allowance = withOwnerAllowance(settings, dtSeconds, p.speed_mps ?? 0);
+      if (dtSeconds <= settings.withOwnerMinutes * 60 && distanceMeters <= allowance.meters) {
+        return { kind: 'with', distanceMeters, dtSeconds, phoneAt: p.at, rateMetersPerSecond: allowance.rateMetersPerSecond };
       }
     }
 
@@ -731,11 +900,10 @@ export class ConditionEngine {
       });
       summary.opened++;
       this.log.info({ tracker: tracker.id, rule }, 'Trackers: condition opened');
-      if (await this.deliver(message('open', rule, tracker, condition, ctx), tracker, rule)) {
-        await this.store.markAnnounced(condition.id, ctx.now, tracker.last_fix_id);
-        summary.notified++;
-      }
-      return;
+      const fixId = tracker.last_fix_id;
+      return this.send(tracker, rule, 'open', message('open', rule, tracker, condition, ctx), ctx, summary, () =>
+        this.store.markAnnounced(condition.id, ctx.now, fixId)
+      );
     }
 
     if (desired === 'closed' || desired === 'off') {
@@ -752,11 +920,10 @@ export class ConditionEngine {
     if (!open.announced_at) {
       // The opening notification never went out (no notifier at the time, or
       // delivery failed). Try again at the original priority.
-      if (await this.deliver(message('open', rule, tracker, open, ctx), tracker, rule)) {
-        await this.store.markAnnounced(open.id, ctx.now, tracker.last_fix_id);
-        summary.notified++;
-      }
-      return;
+      const fixId = tracker.last_fix_id;
+      return this.send(tracker, rule, 'open', message('open', rule, tracker, open, ctx), ctx, summary, () =>
+        this.store.markAnnounced(open.id, ctx.now, fixId)
+      );
     }
 
     const remindHours = ctx.rules.defaults.remindHours;
@@ -784,6 +951,12 @@ export class ConditionEngine {
   }
 }
 
+/** A vendor phone fix's reported speed in m/s: `speed` in `details` when 0 or more, else null. */
+function reportedSpeed(details: Record<string, unknown>): number | null {
+  const v = details.speed;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
 // ── messages ──────────────────────────────────────────────────────────────
 
 type Transition = 'open' | 'remind' | 'close' | 'move' | 'fix';
@@ -809,10 +982,9 @@ export function message(
     withOwner?: WithOwnerClose;
   }
 ): NotifyInput {
-  // Opening, a stranger-ping move and a missing tracker's new fix keep the
-  // rule's priority; reminders and closes are notices.
-  const priority: AlertPriority =
-    transition === 'open' || transition === 'move' || transition === 'fix' ? condition.priority : 'notice';
+  // Opening and a missing tracker's new fix keep the rule's priority;
+  // a stranger-ping move, reminders and closes are notices.
+  const priority: AlertPriority = transition === 'open' || transition === 'fix' ? condition.priority : 'notice';
   const age = formatAge(fixAgeMs(tracker, ctx.now));
   const zone = ctx.zoneName ?? 'its zone';
   const name = tracker.name;
