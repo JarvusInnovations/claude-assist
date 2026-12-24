@@ -28,7 +28,7 @@ maybeDescribe('migration 005: location asks', () => {
     sql = postgres(DB_URL!, { max: 2, onnotice: () => {} });
     await sql.unsafe('DROP SCHEMA IF EXISTS trackers CASCADE');
     const applied = await runMigrations(sql, { migrationsDir: MIGRATIONS, schema: 'trackers' });
-    expect(applied.at(-1)).toBe('005-trackers-location-asks.sql');
+    expect(applied).toContain('005-trackers-location-asks.sql');
     store = new PgTrackerStore(sql);
     const tracker = await store.upsertTracker(
       { provider: 'tile', providerTrackerId: 'fake-bag', name: 'EXAMPLE bag', kind: 'TILE', isReporter: false },

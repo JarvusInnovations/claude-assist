@@ -386,6 +386,22 @@ describe('asking first', () => {
     expect(s.pings()).toHaveLength(0);
     await s.run(after(F, 61 * SECOND));
     expect(s.pings()).toHaveLength(1);
+    // The alert says the phone was asked and did not answer, and the condition keeps it.
+    expect(s.pings()[0]!.decision).toMatchObject({ ask: { status: 'no-answer', requests: 1 }, with_owner: 'no' });
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0]!.body).toContain('Your phone was asked for its position before this alert and did not answer.');
+  });
+
+  it('an answer that does not pass opens without the no-answer line', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    s.clock.now = after(F, 5 * SECOND);
+    s.location.report(DEVICE_A, s.clock.now, 5000, s.location.made[0]!.id);
+    await s.run(after(F, 5 * SECOND));
+    expect(s.pings()).toHaveLength(1);
+    expect(s.pings()[0]!.decision).toMatchObject({ ask: { status: 'answered', requests: 1 } });
+    expect(s.sent[0]!.body).not.toContain('did not answer');
   });
 
   it('the timer evaluates the tracker when the request’s pending time ends', async () => {

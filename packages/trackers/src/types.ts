@@ -155,6 +155,11 @@ export interface ConditionRow {
   announced_fix_id: string | null;
   last_reminded_at: Date | null;
   closed_at: Date | null;
+  /**
+   * The inputs a stranger-ping opened on (conditions.ts, OpenDecision); null
+   * for other rules and for rows opened before it was kept.
+   */
+  decision: Record<string, unknown> | null;
 }
 
 // ── Rules file ────────────────────────────────────────────────────────────
@@ -218,6 +223,8 @@ export interface TrackerRuleEntry {
   withOwnerHoldMinutes?: number;
   /** With-owner: false never asks the location module's devices for a fresh position; they stay in the test. */
   withOwnerAsk?: boolean;
+  /** Newest own fix: how long before an other fix it may be and still keep that fix from opening stranger-ping. */
+  newestOwnMinutes?: number;
 }
 
 export interface RulesDefaults {
@@ -244,6 +251,8 @@ export interface RulesDefaults {
   withOwnerSpeedSeconds: number;
   withOwnerHoldMinutes: number;
   withOwnerAsk: boolean;
+  /** How long before an other fix the newest own fix may be and still keep it quiet. */
+  newestOwnMinutes: number;
 }
 
 export interface Rules {
@@ -275,4 +284,5 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   withOwnerSpeedSeconds: 120,
   withOwnerHoldMinutes: 5,
   withOwnerAsk: true,
+  newestOwnMinutes: 30,
 };
