@@ -250,12 +250,16 @@ const ASK_TIMER_SLACK_MS = 1000;
 
 /**
  * What follows a location ask: evaluate the tracker when an answering
- * position arrives, and once more when the request's pending time ends. A
+ * position arrives, and once more when the request's pending time ends. The
+ * trackers one request was made for are evaluated together, and trackers
+ * whose timers end at the same moment share one timer, so the pushes they
+ * raise can be grouped (specs/modules/trackers.md, "One push per event"). A
  * restart loses the timers and nothing else; the asks are rows.
  */
 export class AskFollowUp {
   engine: ConditionEngine | null = null;
-  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  /** One timer per end time, with the trackers it evaluates. */
+  private readonly timers = new Map<number, { timer: ReturnType<typeof setTimeout>; trackers: Set<string> }>();
 
   constructor(
     private readonly store: TrackerStore,
@@ -269,13 +273,19 @@ export class AskFollowUp {
     const pending = requests.filter((r) => r.status === 'pending');
     if (pending.length === 0) return;
     const end = Math.max(...pending.map((r) => r.expires_at.getTime()));
+    const existing = this.timers.get(end);
+    if (existing) {
+      existing.trackers.add(trackerId);
+      return;
+    }
     const delay = Math.max(0, end - this.now().getTime()) + ASK_TIMER_SLACK_MS;
+    const trackers = new Set([trackerId]);
     const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      void this.evaluate(trackerId);
+      this.timers.delete(end);
+      void this.evaluate(...trackers);
     }, delay);
     timer.unref?.();
-    this.timers.add(timer);
+    this.timers.set(end, { timer, trackers });
   }
 
   /** A position answering `requestId` was stored: evaluate the trackers it was asked for. */
@@ -287,28 +297,29 @@ export class AskFollowUp {
         const fix = await this.store.getFix(id);
         if (fix) trackerIds.add(fix.tracker_id);
       }
-      for (const id of trackerIds) await this.evaluate(id);
+      if (trackerIds.size > 0) await this.evaluate(...trackerIds);
     } catch (err) {
       this.log.warn({ err }, 'Trackers: could not evaluate on an answering position');
     }
   }
 
-  async evaluate(trackerId: string): Promise<void> {
-    if (!this.engine || !this.rules) return;
+  /** Evaluate these trackers together, in one evaluation. */
+  async evaluate(...trackerIds: string[]): Promise<void> {
+    if (!this.engine || !this.rules || trackerIds.length === 0) return;
     try {
       const rules = await this.rules.current();
       if (!rules) return;
-      const summary = await this.engine.evaluate(await this.store.listTrackers(), rules, this.now(), new Set([trackerId]));
+      const summary = await this.engine.evaluate(await this.store.listTrackers(), rules, this.now(), new Set(trackerIds));
       if (summary.notified > 0 || summary.opened > 0 || summary.closed > 0) {
-        this.log.info({ tracker: trackerId, summary }, 'Trackers: evaluated after a location ask');
+        this.log.info({ trackers: trackerIds, summary }, 'Trackers: evaluated after a location ask');
       }
     } catch (err) {
-      this.log.warn({ err, tracker: trackerId }, 'Trackers: evaluation after a location ask failed');
+      this.log.warn({ err, trackers: trackerIds }, 'Trackers: evaluation after a location ask failed');
     }
   }
 
   stop(): void {
-    for (const t of this.timers) clearTimeout(t);
+    for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
 }

@@ -9,6 +9,7 @@ import { MemoryTrackerStore } from './memory-store.js';
 import { formatAge, haversineMeters, isStale, matchRule, zoneVerdict } from './rules.js';
 import { RulesFile, RulesFileError, parseRules } from './rules-file.js';
 import { ceilingFor } from './bound.js';
+import { withOwnerSettings } from './with-owner.js';
 import type { Rules } from './types.js';
 
 const log = {
@@ -156,7 +157,7 @@ describe('stale', () => {
   it('remindHours 0 disables reminders', async () => {
     const { sink, run, fix } = await setup();
     await fix(0);
-    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, ceilingMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerHoldMinutes: 5, withOwnerAsk: true } });
+    const noRemind = rules({ defaults: { remindHours: 0, defaultAccuracyMeters: 150, staleHours: 24, ceilingMeters: 75, anchorFixes: 5, closeFixes: 2, clusterMeters: 150, breakRun: 3, ignoreWeakOwnFixes: true, weakRssi: -88, weakDropDb: 10, weakWindowMinutes: 30, movingSpeed: 1, withOwner: true, withOwnerMeters: 75, withOwnerMinutes: 15, withOwnerSpeed: 5, withOwnerSpeedFactor: 1.5, withOwnerSpeedCap: 45, withOwnerSpeedSeconds: 120, withOwnerHoldMinutes: 5, withOwnerAsk: true } });
     await run(24, noRemind);
     await run(200, noRemind);
     expect(sink.sent).toHaveLength(1);
@@ -341,6 +342,55 @@ describe('rules file', () => {
     }
   });
 
+  it('the with-owner speed settings default when absent, and are set in defaults and in a tracker entry', () => {
+    expect(parseRules({}).defaults).toMatchObject({
+      withOwnerSpeedFactor: 1.5,
+      withOwnerSpeedCap: 45,
+      withOwnerSpeedSeconds: 120,
+    });
+    // A file written before these settings existed gets the defaults.
+    expect(parseRules({ defaults: { withOwnerSpeed: 4 } }).defaults).toMatchObject({
+      withOwnerSpeed: 4,
+      withOwnerSpeedFactor: 1.5,
+      withOwnerSpeedCap: 45,
+      withOwnerSpeedSeconds: 120,
+    });
+    const set = { withOwnerSpeedFactor: 2, withOwnerSpeedCap: 30.5, withOwnerSpeedSeconds: 90 };
+    expect(parseRules({ defaults: set }).defaults).toMatchObject(set);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, ...set }] }).trackers[0]).toMatchObject(set);
+    // 0 turns the speed off: allowed for the factor and the seconds, not the cap.
+    const off = { withOwnerSpeedFactor: 0, withOwnerSpeedSeconds: 0 };
+    expect(parseRules({ defaults: off }).defaults).toMatchObject(off);
+    expect(parseRules({ trackers: [{ match: { name: 'x' }, ...off }] }).trackers[0]).toMatchObject(off);
+    const unset = parseRules({ trackers: [{ match: { name: 'x' } }] }).trackers[0]!;
+    for (const key of Object.keys(set)) expect(unset).not.toHaveProperty(key);
+
+    const bad: Record<string, unknown[]> = {
+      withOwnerSpeedFactor: [-1, -0.5, '1.5', null, true, Number.NaN, Number.POSITIVE_INFINITY],
+      withOwnerSpeedCap: [0, -45, '45', null, true, Number.NaN, Number.POSITIVE_INFINITY],
+      withOwnerSpeedSeconds: [-1, -120, '120', null, true, Number.NaN, Number.POSITIVE_INFINITY],
+    };
+    for (const [key, values] of Object.entries(bad)) {
+      for (const value of values) {
+        expect(() => parseRules({ defaults: { [key]: value } })).toThrow(RulesFileError);
+        expect(() => parseRules({ trackers: [{ match: { name: 'x' }, [key]: value }] })).toThrow(RulesFileError);
+      }
+    }
+  });
+
+  it('withOwnerSettings takes the entry’s speed settings, else the defaults', () => {
+    const r = parseRules({
+      trackers: [{ match: { name: 'x' }, withOwnerSpeedCap: 30 }],
+      defaults: { withOwnerSpeedFactor: 2 },
+    });
+    expect(withOwnerSettings(r.trackers[0]!, r.defaults)).toMatchObject({
+      withOwnerSpeedFactor: 2,
+      withOwnerSpeedCap: 30,
+      withOwnerSpeedSeconds: 120,
+    });
+    expect(withOwnerSettings(null, r.defaults)).toMatchObject({ withOwnerSpeedCap: 45 });
+  });
+
   it('the weak trailing settings default, and are set in defaults and in a tracker entry', () => {
     expect(parseRules({}).defaults).toMatchObject({
       ignoreWeakOwnFixes: true,
@@ -399,6 +449,9 @@ describe('rules file', () => {
       withOwnerMeters: 75,
       withOwnerMinutes: 15,
       withOwnerSpeed: 5,
+      withOwnerSpeedFactor: 1.5,
+      withOwnerSpeedCap: 45,
+      withOwnerSpeedSeconds: 120,
       withOwnerHoldMinutes: 5,
       withOwnerAsk: true,
     });

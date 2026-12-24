@@ -57,7 +57,13 @@ class FakeLocation implements LocationService {
   }
 
   /** A position of a device `meters` north of 0,0 at `when`; answers `requestId` when given. */
-  report(deviceId: string, when: Date, meters: number, requestId: string | null = null): LocationPosition {
+  report(
+    deviceId: string,
+    when: Date,
+    meters: number,
+    requestId: string | null = null,
+    speedMps: number | null = null
+  ): LocationPosition {
     const p: LocationPosition = {
       id: `fake-position-${++this.seq}`,
       device_id: deviceId,
@@ -66,7 +72,7 @@ class FakeLocation implements LocationService {
       longitude: 0,
       accuracy_meters: 10,
       altitude_meters: null,
-      speed_mps: null,
+      speed_mps: speedMps,
       heading_degrees: null,
       trigger: requestId ? 'request' : 'periodic',
       request_id: requestId,
@@ -284,6 +290,77 @@ describe('asking first', () => {
     expect(s.openPings()[0]!.opened_at).toEqual(after(F, 4 * SECOND));
   });
 
+  it('an answer from a phone driving at 30 m/s, 900 m off and 25 s after the fix, keeps it quiet', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    s.clock.now = after(F, 25 * SECOND);
+    // 75 + max(5, 1.5 * 30) * 25 = 1200 m allowed
+    s.location.report(DEVICE_A, s.clock.now, 1700, s.location.made[0]!.id, 30);
+    await s.run(s.clock.now);
+    await s.run(after(F, 30 * 60 * SECOND));
+    expect(s.pings()).toHaveLength(0);
+  });
+
+  it('the same answer from a phone at rest opens, as before', async () => {
+    const s = await setup();
+    await s.tagFix(F, 800, STRANGER);
+    await s.run(F);
+    s.clock.now = after(F, 25 * SECOND);
+    s.location.report(DEVICE_A, s.clock.now, 1700, s.location.made[0]!.id, 0);
+    await s.run(s.clock.now);
+    expect(s.pings()).toHaveLength(1); // 75 + 5 * 25 = 200 m allowed
+  });
+
+  it('a device’s stored position carries its speed into the test', async () => {
+    const s = await setup({ entry: { withOwnerAsk: false } });
+    s.location.report(DEVICE_A, after(F, -20 * SECOND), 1500, null, 32);
+    await s.tagFix(F, 800, STRANGER); // 700 m off; 75 + 48 * 20 = 1035 m allowed
+    await s.run(F);
+    await s.run(after(F, 30 * 60 * SECOND));
+    expect(s.pings()).toHaveLength(0);
+  });
+
+  it('an answer evaluates every tracker it was asked for together: one push for both', async () => {
+    const s = await setup();
+    const keys = await s.store.upsertTracker(
+      { provider: 'tile', providerTrackerId: 'tag-2', name: 'EXAMPLE keys', kind: 'TILE', isReporter: false },
+      at(0)
+    );
+    const keysFix = (when: Date, meters: number, by: string) =>
+      s.store.insertFix(
+        keys.id,
+        { at: when, latitude: north(meters), longitude: 0, accuracyMeters: 500, reportedBy: by, details: {} },
+        when
+      );
+    await keysFix(at(0), 0, OWN);
+    const rules = parseRules({
+      trackers: [
+        { match: { name: 'EXAMPLE bag' }, staleHours: 10_000 },
+        { match: { name: 'EXAMPLE keys' }, staleHours: 10_000 },
+      ],
+      defaults: { remindHours: 24 },
+    });
+    const follow = new AskFollowUp(s.store, { current: async () => rules }, silentLog, () => s.clock.now);
+    follow.engine = s.engine;
+
+    await s.tagFix(F, 800, STRANGER);
+    await keysFix(F, 805, STRANGER);
+    await s.engine.evaluate(await s.store.listTrackers(), rules, F);
+    expect(s.pings()).toHaveLength(0);
+    expect(s.location.made).toHaveLength(1); // the keys' ask joined the bag's request
+
+    s.clock.now = after(F, 4 * SECOND);
+    s.location.report(DEVICE_A, s.clock.now, 9000, s.location.made[0]!.id, 0);
+    await follow.answered(s.location.made[0]!.id);
+    expect(s.pings()).toHaveLength(2);
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0]).toMatchObject({
+      priority: 'interrupt',
+      title: 'EXAMPLE bag and EXAMPLE keys: another phone reported them away from their anchors',
+    });
+  });
+
   it('no answer within requestSeconds falls back to the vendor hold, then opens', async () => {
     const s = await setup({ vendorPending: true });
     await s.tagFix(F, 800, STRANGER);
@@ -328,6 +405,34 @@ describe('asking first', () => {
     s.clock.now = after(F, 2 * SECOND); // past the stand-in's 50 ms request time
     await new Promise((r) => setTimeout(r, 1300));
     expect(s.pings()).toHaveLength(1);
+    follow.stop();
+  });
+
+  it('trackers whose timers end at the same moment share one timer and one evaluation', async () => {
+    const s = await setup();
+    const calls: Array<string[]> = [];
+    const follow = new AskFollowUp(s.store, { current: async () => s.rules }, silentLog, () => s.clock.now);
+    follow.engine = {
+      evaluate: async (_t: unknown, _r: unknown, _n: unknown, only?: ReadonlySet<string>) => {
+        calls.push([...(only ?? [])].sort());
+        return { opened: 0, closed: 0, reminded: 0, notified: 0 };
+      },
+    } as unknown as ConditionEngine;
+    const request = {
+      id: 'r',
+      device_id: DEVICE_A,
+      reason: LOCATION_ASK_REASON,
+      sent_at: s.clock.now,
+      expires_at: s.clock.now, // ended: the timer fires after the 1 s slack
+      answered_at: null,
+      position_id: null,
+      error: null,
+      status: 'pending' as const,
+    };
+    follow.scheduleEnd('tracker-a', [request]);
+    follow.scheduleEnd('tracker-b', [request]);
+    await new Promise((r) => setTimeout(r, 1300));
+    expect(calls).toEqual([['tracker-a', 'tracker-b']]);
     follow.stop();
   });
 

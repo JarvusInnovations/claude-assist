@@ -206,8 +206,14 @@ export interface TrackerRuleEntry {
   withOwnerMeters?: number;
   /** With-owner: a phone position counts only this many minutes either side of the fix. */
   withOwnerMinutes?: number;
-  /** With-owner: travel allowance, meters per second of time between the two. */
+  /** With-owner: travel allowance, meters per second of time between the two, at the least. */
   withOwnerSpeed?: number;
+  /** With-owner: the phone's own speed times this is the travel rate when that is more; 0 turns it off. */
+  withOwnerSpeedFactor?: number;
+  /** With-owner: the phone's speed counts up to this many meters per second. */
+  withOwnerSpeedCap?: number;
+  /** With-owner: the speed-scaled rate covers this many seconds of the gap; 0 turns it off. */
+  withOwnerSpeedSeconds?: number;
   /** With-owner: how long an open may wait for a fresher phone position; 0 turns the hold off. */
   withOwnerHoldMinutes?: number;
   /** With-owner: false never asks the location module's devices for a fresh position; they stay in the test. */
@@ -233,6 +239,9 @@ export interface RulesDefaults {
   withOwnerMeters: number;
   withOwnerMinutes: number;
   withOwnerSpeed: number;
+  withOwnerSpeedFactor: number;
+  withOwnerSpeedCap: number;
+  withOwnerSpeedSeconds: number;
   withOwnerHoldMinutes: number;
   withOwnerAsk: boolean;
 }
@@ -261,6 +270,9 @@ export const DEFAULT_RULES_DEFAULTS: RulesDefaults = {
   withOwnerMeters: 75,
   withOwnerMinutes: 15,
   withOwnerSpeed: 5,
+  withOwnerSpeedFactor: 1.5,
+  withOwnerSpeedCap: 45,
+  withOwnerSpeedSeconds: 120,
   withOwnerHoldMinutes: 5,
   withOwnerAsk: true,
 };
